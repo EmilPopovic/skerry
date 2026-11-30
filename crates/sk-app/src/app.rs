@@ -490,6 +490,9 @@ pub struct Options {
     pub sidebar: Option<bool>,
     /// When the process started, for the cold-start measurement.
     pub started: Instant,
+    /// What another application asked this window to choose, when it is a file
+    /// chooser rather than a file manager — ADR 0048.
+    pub choosing: Option<crate::chooser::Choosing>,
 }
 
 impl Drop for App {
@@ -1004,7 +1007,9 @@ struct Replies {
     /// is the same shape as the answer to *what is it now*: the state, and a
     /// sentence when there is one to say.
     handler_tx: std::sync::mpsc::Sender<(bool, Option<String>)>,
+    chooser_tx: std::sync::mpsc::Sender<(bool, Option<String>)>,
     handler_rx: Receiver<(bool, Option<String>)>,
+    chooser_rx: Receiver<(bool, Option<String>)>,
     /// What a mount, unmount or eject did: the sentence, and where to go.
     ///
     /// **The sentence rather than the error**, because the job is where the
@@ -1059,6 +1064,7 @@ impl Replies {
         let (places_tx, places_rx) = mpsc::channel();
         let (opened_tx, opened_rx) = mpsc::channel();
         let (handler_tx, handler_rx) = mpsc::channel();
+        let (chooser_tx, chooser_rx) = mpsc::channel();
         let (mounted_tx, mounted_rx) = mpsc::channel();
         let (asked_tx, asked_rx) = mpsc::channel();
         let (templates_tx, templates_rx) = mpsc::channel();
@@ -1095,7 +1101,9 @@ impl Replies {
             opened_tx,
             opened_rx,
             handler_tx,
+            chooser_tx,
             handler_rx,
+            chooser_rx,
             mounted_tx,
             mounted_rx,
             templates_tx,
@@ -1397,6 +1405,8 @@ pub struct App {
 
     dirty: bool,
     closing: bool,
+    /// What this window is choosing for another application, when it is.
+    choosing: Option<crate::chooser::Chooser>,
     show_keys: bool,
     show_stats: bool,
     typed: String,
@@ -1641,9 +1651,20 @@ impl App {
         // file every time; the *layout* — the tree, the columns, the window —
         // comes out of it only when nobody asked for a particular folder, which
         // is what `restore` means.
-        let slot = crate::session::claim(options.new_window).map_err(|error| {
-            Problem::new(sk_model::ProblemKind::Unreadable, "session".to_owned(), error.to_string())
-        })?;
+        // **A chooser has no session**: it is a question somebody else asked, and
+        // a window that restored four tabs over it — or saved itself over the
+        // window a person left — would be answering a different one.
+        let slot = if options.choosing.is_some() {
+            None
+        } else {
+            crate::session::claim(options.new_window).map_err(|error| {
+                Problem::new(
+                    sk_model::ProblemKind::Unreadable,
+                    "session".to_owned(),
+                    error.to_string(),
+                )
+            })?
+        };
         let session = slot
             .as_ref()
             .and_then(|(file, _)| std::fs::read_to_string(file).ok())
@@ -1664,6 +1685,10 @@ impl App {
                 .as_ref()
                 .filter(|_| options.restore)
                 .map_or(WindowConfig::default().logical, |it| it.window),
+            title: options
+                .choosing
+                .as_ref()
+                .map_or_else(|| WindowConfig::default().title, |it| it.title.clone()),
             ..WindowConfig::default()
         })?;
         let window_us = window_started.elapsed().as_micros();
@@ -2151,6 +2176,7 @@ impl App {
             first_frame_scale_120: None,
             dirty: true,
             closing: false,
+            choosing: options.choosing.clone().map(crate::chooser::Chooser::new),
             show_keys: false,
             show_stats: options.stats,
             typed: String::new(),
@@ -2943,6 +2969,11 @@ impl App {
         if self.edits.naming.is_some() && self.name_key(event) {
             return;
         }
+        // **A chooser's name before the listing**, for the rename field's
+        // reason: in a save, `Delete` and `Backspace` are about the name.
+        if self.choosing.is_some() && self.chooser_key(event) {
+            return;
+        }
         // **A field swallows everything that acts on files or on the listing.**
         // Anything it did not handle used to fall through to the registry and then
         // to the type-ahead — so `Ctrl+Backspace` in a rename field, which was not
@@ -3028,7 +3059,10 @@ impl App {
         if self.typing_path.is_some() {
             return self.typing_path.as_mut();
         }
-        self.edits.naming.as_mut().map(|naming| &mut naming.field)
+        if self.edits.naming.is_some() {
+            return self.edits.naming.as_mut().map(|naming| &mut naming.field);
+        }
+        self.choosing.as_mut().and_then(|chooser| chooser.field.as_mut())
     }
 
     /// What an input method is composing in the field with the keyboard.
@@ -3039,7 +3073,10 @@ impl App {
         if let Some(field) = self.typing_path.as_ref() {
             return field.preedit.as_ref();
         }
-        self.edits.naming.as_ref().and_then(|naming| naming.field.preedit.as_ref())
+        if let Some(naming) = self.edits.naming.as_ref() {
+            return naming.field.preedit.as_ref();
+        }
+        self.choosing.as_ref().and_then(|it| it.field.as_ref()).and_then(|it| it.preedit.as_ref())
     }
 
     /// Whether a field has the keyboard, for a command's `enabled`.
@@ -6186,6 +6223,12 @@ impl App {
         if self.panes.focused_mut().open_focused(&self.jobs) {
             return;
         }
+        // **Opening a file in a chooser chooses it**, which is what a double
+        // click and `Enter` mean in every file dialog.
+        if self.choosing.is_some() {
+            self.choose_the_row();
+            return;
+        }
         let Some(id) = self.panes.focused().focused() else { return };
         let path = self.panes.focused().path_of(id);
         self.launch(path);
@@ -6989,6 +7032,7 @@ impl App {
         }
         self.panel = Some(crate::settings::Panel::new());
         self.ask_about_the_handler();
+        self.ask_about_the_chooser();
     }
 
     /// Closes the panel.
@@ -7126,14 +7170,64 @@ impl App {
 
     /// Takes delivery of what the handler job found or did.
     fn drain_handler(&mut self) {
-        let Ok((is, said)) = self.replies.handler_rx.try_recv() else { return };
-        if let Some(panel) = self.panel.as_mut() {
-            panel.handler = Some(is);
-            if said.is_some() {
-                panel.said = said;
+        while let Ok((is, said)) = self.replies.handler_rx.try_recv() {
+            if let Some(panel) = self.panel.as_mut() {
+                panel.handler = Some(is);
+                if said.is_some() {
+                    panel.said = said;
+                }
             }
+            self.dirty = true;
         }
-        self.dirty = true;
+        while let Ok((is, said)) = self.replies.chooser_rx.try_recv() {
+            if let Some(panel) = self.panel.as_mut() {
+                panel.chooser = Some(is);
+                if said.is_some() {
+                    panel.said = said;
+                }
+            }
+            self.dirty = true;
+        }
+    }
+
+    /// Reads whether the portal names us as its file chooser, on a job.
+    fn ask_about_the_chooser(&mut self) {
+        let sender = self.replies.chooser_tx.clone();
+        let wake = self.waker.handle();
+        self.jobs.pool.spawn(self.panes.focused().lane(), sk_util::Cancel::new(), move |_| {
+            if sender.send((sk_desktop::filechooser::is_ours(), None)).is_ok() {
+                wake.wake();
+            }
+        });
+    }
+
+    /// Writes or takes back the portal's three files on a job, restarts the
+    /// portal so it reads them, and says what it did — ADR 0048.
+    fn become_the_chooser(&mut self, yes: bool) {
+        let sender = self.replies.chooser_tx.clone();
+        let wake = self.waker.handle();
+        self.jobs.pool.spawn(self.panes.focused().lane(), sk_util::Cancel::new(), move |_| {
+            let done = if yes {
+                sk_desktop::filechooser::announce()
+            } else {
+                sk_desktop::filechooser::withdraw()
+            };
+            let (is, said) = match done {
+                Ok(config) => {
+                    let key = match (yes, sk_desktop::filechooser::restart_the_portal()) {
+                        (true, true) => "settings.chooser_written",
+                        (true, false) => "settings.chooser_written_next_login",
+                        (false, true) => "settings.chooser_cleared",
+                        (false, false) => "settings.chooser_cleared_next_login",
+                    };
+                    (yes, sk_model::i18n::format(key, &[&config.display()]))
+                }
+                Err(_) => (!yes, sk_model::i18n::lookup("error.chooser_refused").to_owned()),
+            };
+            if sender.send((is, Some(said))).is_ok() {
+                wake.wake();
+            }
+        });
     }
 
     /// One key to the settings panel. Whether it was consumed.
@@ -7190,6 +7284,7 @@ impl App {
             }
             (Row::Of(_), Kind::Choice) => self.step_icons(if yes { 1 } else { -1 }),
             (Row::Handler, _) => self.become_the_handler(yes),
+            (Row::Chooser, _) => self.become_the_chooser(yes),
             _ => {}
         }
     }
@@ -7212,6 +7307,10 @@ impl App {
             Row::Handler => {
                 let yes = !panel.handler.unwrap_or(false);
                 self.become_the_handler(yes);
+            }
+            Row::Chooser => {
+                let yes = !panel.chooser.unwrap_or(false);
+                self.become_the_chooser(yes);
             }
             Row::Keymap => self.write_the_config(),
         }
@@ -7264,12 +7363,16 @@ impl App {
             let name = match row {
                 crate::settings::Row::Of(setting) => setting.name(),
                 crate::settings::Row::Handler => "handler",
+                crate::settings::Row::Chooser => "chooser",
                 crate::settings::Row::Keymap => "keymap",
             };
             let value = match row {
                 crate::settings::Row::Of(setting) => values.word(setting),
                 crate::settings::Row::Handler => {
                     panel.handler.map_or_else(|| "?".to_owned(), |it| it.to_string())
+                }
+                crate::settings::Row::Chooser => {
+                    panel.chooser.map_or_else(|| "?".to_owned(), |it| it.to_string())
                 }
                 crate::settings::Row::Keymap => "-".to_owned(),
             };
@@ -9122,6 +9225,155 @@ scope_aim={scope_aim:?}",
         self.said_it_is_busy(took);
     }
 
+    /// What this window chose for another application, once it is closed:
+    /// `None` where nothing was, which is a Cancel, a closed window, or a window
+    /// that was never choosing.
+    #[must_use]
+    pub fn chosen(&self) -> Option<&[PathBuf]> {
+        self.choosing.as_ref().and_then(|chooser| chooser.chosen.as_deref())
+    }
+
+    /// Ends a chooser with `chosen`, or with nothing.
+    fn end_the_choosing(&mut self, chosen: Option<Vec<PathBuf>>) {
+        if let Some(chooser) = self.choosing.as_mut() {
+            chooser.chosen = chosen;
+        }
+        self.closing = true;
+    }
+
+    /// The chooser's own keys: `Escape` is Cancel, `Enter` is the button, and in
+    /// a save the editing keys belong to the name. Whether it took the key.
+    fn chooser_key(&mut self, event: &sk_plat::KeyEvent) -> bool {
+        use sk_plat::{Key, Named};
+        let plain = !event.mods.ctrl && !event.mods.alt && !event.mods.logo;
+        match event.key {
+            // After everything that `Escape` closes: a filter, a quick look and
+            // a selection are each taken back first, by the keys before this one.
+            Key::Named(Named::Escape) if plain && !self.filtering && self.quick_look.is_none() => {
+                self.end_the_choosing(None);
+                true
+            }
+            Key::Named(Named::Enter) if plain => {
+                self.accept_the_choice();
+                true
+            }
+            _ => {
+                let Some(field) = self.choosing.as_mut().and_then(|it| it.field.as_mut()) else {
+                    return false;
+                };
+                let took = field.key(event);
+                if took {
+                    if let Some(chooser) = self.choosing.as_mut() {
+                        chooser.replacing = None;
+                    }
+                    self.dirty = true;
+                }
+                took
+            }
+        }
+    }
+
+    /// A press on the chooser's strip. Whether it was there.
+    fn press_on_the_chooser(&mut self, position: Point) -> bool {
+        if self.choosing.is_none() {
+            return false;
+        }
+        let at = |area: Option<crate::layout::Area>| {
+            area.is_some_and(|it| it.contains(position.x, position.y))
+        };
+        if at(self.hits.choose_cancel) {
+            self.end_the_choosing(None);
+        } else if at(self.hits.choose_accept) {
+            self.accept_the_choice();
+        } else if at(self.hits.choose_field) {
+            if let Some(field) = self.choosing.as_mut().and_then(|it| it.field.as_mut()) {
+                field.jump(true);
+            }
+        } else {
+            return self.layout.history.contains(position.x, position.y);
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// A press on a file in a save puts its name in the field, which is how a
+    /// person says "over this one".
+    fn name_the_save_after(&mut self, id: sk_model::EntryId) {
+        let listing = &self.panes.focused().listing;
+        if listing.flags(id).has(sk_model::Flags::DIR) {
+            return;
+        }
+        let name = listing.name(id).to_owned();
+        if let Some(field) = self.choosing.as_mut().and_then(|it| it.field.as_mut()) {
+            *field = crate::field::Field::naming(name);
+        }
+    }
+
+    /// `Enter` or a double click on a row that is not a folder: in an open, the
+    /// selection; in a save, that row's name, as though typed.
+    fn choose_the_row(&mut self) {
+        let pane = self.panes.focused();
+        let Some(id) = pane.focused() else { return };
+        let name = pane.listing.name(id).to_owned();
+        if let Some(field) = self.choosing.as_mut().and_then(|it| it.field.as_mut()) {
+            *field = crate::field::Field::new(name);
+        }
+        self.accept_the_choice();
+    }
+
+    /// The accept button: what the question and the listing make of it.
+    fn accept_the_choice(&mut self) {
+        let Some(chooser) = self.choosing.as_ref() else { return };
+        let pane = self.panes.focused();
+        let here = pane.path.clone();
+        let listing = &pane.listing;
+        let answer = match &chooser.asked.mode {
+            crate::chooser::Mode::Open { multiple, folders } => {
+                let mut ids: Vec<_> = pane.selection.in_order(listing.order()).collect();
+                if ids.is_empty() {
+                    ids.extend(pane.focused());
+                }
+                let rows: Vec<crate::chooser::Row<'_>> = ids
+                    .into_iter()
+                    .map(|id| crate::chooser::Row {
+                        name: listing.name(id),
+                        directory: listing.flags(id).has(sk_model::Flags::DIR),
+                    })
+                    .collect();
+                crate::chooser::open(*multiple, *folders, &here, &rows)
+            }
+            crate::chooser::Mode::Save { .. } => {
+                let typed = chooser.field.as_ref().map_or("", |field| field.text.as_str());
+                // The listing rather than the disk — rule 1 — and the listing
+                // knows every name in the folder being shown.
+                let taken = |name: &str| {
+                    listing
+                        .order()
+                        .iter()
+                        .find(|id| listing.name(**id) == name)
+                        .map(|id| listing.flags(*id).has(sk_model::Flags::DIR))
+                };
+                crate::chooser::save(typed, &here, chooser.replacing.as_deref(), taken)
+            }
+        };
+        match answer {
+            crate::chooser::Answer::Chosen(paths) => self.end_the_choosing(Some(paths)),
+            crate::chooser::Answer::Enter(name) => {
+                self.panes.focused_mut().open(here.join(name), &self.jobs);
+                self.settle_panes();
+            }
+            crate::chooser::Answer::Say(sentence) => {
+                if let Some(chooser) = self.choosing.as_mut()
+                    && let Some(field) = chooser.field.as_ref()
+                {
+                    chooser.replacing = Some(field.text.trim().to_owned());
+                }
+                self.notice = Some((sentence, Instant::now()));
+            }
+        }
+        self.dirty = true;
+    }
+
     /// Packs the selection into one new archive beside it: a zip, or a gzipped
     /// tar — ADR 0047.
     pub(crate) fn compress_selection(&mut self, zip: bool) {
@@ -10128,6 +10380,11 @@ scope_aim={scope_aim:?}",
     /// [`crate::view::HISTORY_ROWS`], and [`crate::layout::Layout::compute_with`]
     /// clamps the whole thing to a third of the window besides.
     fn history_height(&self) -> f32 {
+        // A chooser's strip is where the history would be: it is the window's
+        // question, and nothing a chooser does is worth a history.
+        if self.choosing.is_some() {
+            return crate::view::CHOOSER_HEIGHT;
+        }
         if self.edits.history.is_empty() {
             return 0.0;
         }
@@ -11454,6 +11711,9 @@ frame_p50_us={} frame_p99_us={} frames={} over={} saves={} keys={} stats={}",
         if self.press_in_a_field(position, clicks) {
             return;
         }
+        if self.press_on_the_chooser(position) {
+            return;
+        }
         // The frame comes first, and the resize border before the buttons: the
         // border overlaps the top-right corner where the close button is, and a
         // window whose corner cannot be grabbed is a window that cannot be
@@ -11544,6 +11804,7 @@ frame_p50_us={} frame_p99_us={} frames={} over={} saves={} keys={} stats={}",
             return;
         }
         self.press_on_a_row(id, position, clicks, ctrl, shift);
+        self.name_the_save_after(id);
         if clicks >= 2 {
             // `App::open_focused`, not `Pane::open_focused`: the pane's one
             // enters directories and returns false for anything else, so a
@@ -14055,7 +14316,13 @@ frame_p50_us={} frame_p99_us={} frames={} over={} saves={} keys={} stats={}",
                 verb: drag.verb,
             }
         });
+        let chooser = self.choosing.as_ref().map(|chooser| crate::view::ChooserView {
+            title: &chooser.asked.title,
+            accept: &chooser.accept,
+            field: chooser.field.as_ref(),
+        });
         let chrome = Chrome {
+            chooser,
             keys: rows.as_deref(),
             stats: *show_stats,
             quick_look: quick_look.as_ref(),

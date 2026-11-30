@@ -476,6 +476,8 @@ pub(crate) enum Row {
     Of(Setting),
     /// Make this the desktop's handler for folders.
     Handler,
+    /// Make this the file chooser other applications open — ADR 0048.
+    Chooser,
     /// Write the keymap out.
     Keymap,
 }
@@ -484,6 +486,7 @@ pub(crate) enum Row {
 pub(crate) fn rows() -> Vec<Row> {
     let mut out: Vec<Row> = ALL.into_iter().map(Row::Of).collect();
     out.push(Row::Handler);
+    out.push(Row::Chooser);
     out.push(Row::Keymap);
     out
 }
@@ -494,6 +497,7 @@ impl Row {
         match self {
             Self::Of(setting) => setting.label_key(),
             Self::Handler => "settings.handler",
+            Self::Chooser => "settings.chooser",
             Self::Keymap => "settings.keymap",
         }
     }
@@ -502,7 +506,9 @@ impl Row {
     pub(crate) const fn kind(self) -> Kind {
         match self {
             Self::Of(setting) => setting.kind(),
-            Self::Handler => Kind::Either { yes: "settings.yes", no: "settings.no" },
+            Self::Handler | Self::Chooser => {
+                Kind::Either { yes: "settings.yes", no: "settings.no" }
+            }
             Self::Keymap => Kind::Action,
         }
     }
@@ -518,6 +524,9 @@ pub(crate) struct Panel {
     /// starts as `None` and says nothing rather than saying *No* and being wrong
     /// for a frame.
     pub(crate) handler: Option<bool>,
+    /// Whether the portal's configuration names us as its file chooser, read on
+    /// a job for the same reason.
+    pub(crate) chooser: Option<bool>,
     /// What the last thing the panel did says about itself: a path written, or
     /// why it was not.
     pub(crate) said: Option<String>,
@@ -525,7 +534,7 @@ pub(crate) struct Panel {
 
 impl Panel {
     pub(crate) const fn new() -> Self {
-        Self { active: 0, handler: None, said: None }
+        Self { active: 0, handler: None, chooser: None, said: None }
     }
 
     /// Moves the highlight, wrapping at both ends the way every other list in
@@ -720,8 +729,9 @@ mod tests {
     #[test]
     fn the_panel_wraps_at_both_ends_and_ends_on_the_two_actions() {
         let all = rows();
-        assert_eq!(all.len(), ALL.len() + 2);
+        assert_eq!(all.len(), ALL.len() + 3);
         assert_eq!(all[ALL.len()], Row::Handler);
+        assert_eq!(all[ALL.len() + 1], Row::Chooser);
         let mut panel = Panel::new();
         assert_eq!(panel.row(), Row::Of(Setting::Theme));
         panel.step(-1);

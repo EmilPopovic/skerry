@@ -1067,6 +1067,7 @@ fn sample_settings() -> (crate::settings::Panel, crate::settings::Values, crate:
     let mut panel = crate::settings::Panel::new();
     panel.active = 1;
     panel.handler = Some(false);
+    panel.chooser = Some(false);
     let values = crate::settings::Values {
         dark: true,
         hidden: true,
@@ -1434,6 +1435,7 @@ struct Sample<'a> {
 /// The chrome of the frame this capture was asked for.
 fn sample_chrome<'a>(request: &Capture, sample: &Sample<'a>) -> Chrome<'a> {
     Chrome {
+        chooser: None,
         keys: sample.keys,
         stats: request.stats,
         quick_look: sample.look,

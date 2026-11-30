@@ -311,8 +311,8 @@ enum Queued {
     /// things; this one derives it, because the folder is named after the archive
     /// and must not already exist — [ADR
     /// 0032](../../../docs/adr/0032-an-archive-is-unpacked-by-a-child-that-can-only-write-where-the-files-go.md).
-    /// A destination somebody chose is a file chooser, which this program does
-    /// not have and which the non-goals decline for now.
+    /// A destination somebody chose would be a chooser inside the window, which
+    /// this program does not have — the one it has is for other applications.
     Unpack {
         /// Which entries to take, or empty for the whole archive.
         only: Vec<String>,

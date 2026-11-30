@@ -220,6 +220,23 @@ impl Bus {
         self.socket.as_fd()
     }
 
+    /// Waits until the socket or `other` can be read. Which of the two, or
+    /// `None` when the wait itself failed.
+    ///
+    /// **For a connection that answers calls later than it reads them** — the
+    /// file chooser portal, whose reply waits on a window — where `other` is how
+    /// the answer arrives. Bytes already read are not seen by a wait: call
+    /// [`Bus::received`] before it.
+    #[must_use]
+    pub fn wait_beside(&self, other: std::os::fd::BorrowedFd<'_>) -> Option<(bool, bool)> {
+        use rustix::event::{PollFd, PollFlags};
+        let socket = self.as_fd();
+        let mut fds = [PollFd::new(&socket, PollFlags::IN), PollFd::new(&other, PollFlags::IN)];
+        rustix::event::poll(&mut fds, None).ok()?;
+        let ready = |fd: &PollFd<'_>| !fd.revents().is_empty();
+        Some((ready(&fds[0]), ready(&fds[1])))
+    }
+
     /// `EXTERNAL`, which is the uid in hexadecimal and nothing else.
     ///
     /// **No `NEGOTIATE_UNIX_FD`.** Nothing here passes a descriptor, and asking

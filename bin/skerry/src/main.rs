@@ -28,6 +28,27 @@ fn window(options: Options) -> Result<bool, sk_app::Problem> {
     })
 }
 
+/// Opens a window that chooses files for another application, and prints what
+/// was chosen — ADR 0048. Exits 1 where nothing was.
+fn choose(options: Options) -> std::process::ExitCode {
+    match App::new(options) {
+        Ok(mut app) => {
+            if let Some(failure) = app.run() {
+                eprintln!("skerry: the display server went away — {failure}");
+                return std::process::ExitCode::FAILURE;
+            }
+            let Some(chosen) = app.chosen() else { return std::process::ExitCode::from(1) };
+            // The answer, which is this mode's output rather than its log.
+            print!("{}", sk_app::chosen_uris(chosen)); // skerry-allow: log-prefix — this is the answer
+            std::process::ExitCode::SUCCESS
+        }
+        Err(problem) => {
+            eprintln!("skerry: {}", problem.message());
+            std::process::ExitCode::from(2)
+        }
+    }
+}
+
 /// Which overlay a `--capture` is a capture of.
 ///
 /// One value rather than nine `let mut`s and nine arms, because they are one
@@ -278,6 +299,8 @@ fn main() -> std::process::ExitCode {
     let mut at: Option<String> = None;
     let mut looking: Option<String> = None;
     let mut icons: Option<String> = None;
+    let mut choosing: Option<sk_app::Choosing> = None;
+    let mut portal = false;
 
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {
@@ -338,6 +361,36 @@ fn main() -> std::process::ExitCode {
                 Some(name) => at = Some(name),
                 None => return usage_error("--at and --look each need a name"),
             },
+            "--portal" => portal = true,
+            "--choose-open" | "--choose-folders" => {
+                let folders = argument == "--choose-folders";
+                let mode = sk_app::ChoosingMode::Open { multiple: false, folders };
+                choosing = Some(chooser(choosing, mode));
+            }
+            "--choose-save" => match arguments.next() {
+                Some(name) => {
+                    choosing = Some(chooser(choosing, sk_app::ChoosingMode::Save { name }));
+                }
+                None => return usage_error("--choose-save needs a name to start from"),
+            },
+            "--choose-multiple" => {
+                if let Some(sk_app::Choosing {
+                    mode: sk_app::ChoosingMode::Open { multiple, .. },
+                    ..
+                }) = choosing.as_mut()
+                {
+                    *multiple = true;
+                }
+            }
+            "--choose-title" | "--choose-accept" => match (arguments.next(), choosing.as_mut()) {
+                (Some(text), Some(asked)) if argument == "--choose-title" => asked.title = text,
+                (Some(text), Some(asked)) => asked.accept = Some(text),
+                _ => {
+                    return usage_error(
+                        "--choose-title and --choose-accept follow --choose-open or --choose-save",
+                    );
+                }
+            },
             "--version" | "-V" => {
                 // **What a bug report has to be able to say.** The crate's
                 // version and the commit it was built from, because a version
@@ -369,6 +422,26 @@ fn main() -> std::process::ExitCode {
     // .` opened wherever the first window had been started from.
     let named_path = path.map(|path| resolved(&path));
     let path = named_path.clone().or_else(home).unwrap_or_else(|| PathBuf::from("/"));
+
+    if portal {
+        return sk_app::serve_the_portal();
+    }
+    if let Some(asked) = choosing {
+        sk_app::install_panic_log(concat!("skerry ", env!("CARGO_PKG_VERSION"), " chooser"));
+        return choose(Options {
+            new_window: true,
+            bus: None,
+            restore: false,
+            path,
+            dark: (!dark).then_some(false),
+            sidebar: no_sidebar.then_some(false),
+            stats,
+            own_frame,
+            scale_120: forced_scale,
+            started,
+            choosing: Some(asked),
+        });
+    }
 
     let scale_120 = forced_scale.unwrap_or(120);
     let outcome = match (capture, bench) {
@@ -432,6 +505,7 @@ fn main() -> std::process::ExitCode {
                 own_frame,
                 scale_120: forced_scale,
                 started,
+                choosing: None,
             })
         }
     };
@@ -449,6 +523,25 @@ fn main() -> std::process::ExitCode {
             std::process::ExitCode::FAILURE
         }
     }
+}
+
+/// A chooser in `mode`, keeping what an earlier flag already said.
+fn chooser(was: Option<sk_app::Choosing>, mode: sk_app::ChoosingMode) -> sk_app::Choosing {
+    let title = default_title(&mode);
+    match was {
+        Some(asked) => sk_app::Choosing { mode, ..asked },
+        None => sk_app::Choosing { title, accept: None, mode },
+    }
+}
+
+/// What a chooser's window is called when the caller gave it no title.
+fn default_title(mode: &sk_app::ChoosingMode) -> String {
+    let key = match mode {
+        sk_app::ChoosingMode::Save { .. } => "choose.title_save",
+        sk_app::ChoosingMode::Open { folders: true, .. } => "choose.title_folder",
+        sk_app::ChoosingMode::Open { .. } => "choose.title_open",
+    };
+    sk_app::lookup(key).to_owned()
 }
 
 fn usage_error(message: &str) -> std::process::ExitCode {
@@ -498,6 +591,12 @@ skerry [OPTIONS] [PATH]
 
   PATH             the directory to open, defaulting to $HOME
   --new-window     open independently with a separate saved session
+  --portal         serve the desktop's file chooser portal (started by D-Bus)
+  --choose-open    choose a file for another program, printing its URI
+  --choose-folders choose a folder instead
+  --choose-save <name> choose where to save, starting from this name
+  --choose-multiple allow more than one file to be chosen
+  --choose-title <t>, --choose-accept <label>  what the chooser says
   --light          use the light palette
   --stats          show the frame statistics overlay
   --keys           show the keyboard overlay

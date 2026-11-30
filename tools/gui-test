@@ -10800,6 +10800,137 @@ def activation_beside_a_window(run: Run, fixture: Path) -> None:
         bus.stop()
 
 
+def answered_by(process: subprocess.Popen, log: Path) -> tuple[int, list[str]]:
+    """Waits for a chooser to exit, and returns its status and the URIs it printed."""
+    try:
+        status = process.wait(timeout=WAITING)
+    except subprocess.TimeoutExpired:
+        raise Failure("the chooser did not close") from None
+    uris = [line for line in log.read_text().splitlines() if line.startswith("file://")]
+    return status, uris
+
+
+@scenario("a-chooser-saves-under-the-name-typed", fresh=True)
+def a_chooser_saves(run: Run, fixture: Path) -> None:
+    """`skerry --choose-save`: the window another application's Save asks for.
+
+    ADR 0048. The name starts as the caller's with its stem selected, typing
+    replaces the stem, `Enter` ends it and the answer is one URI on `stdout`. A
+    name already in the folder is asked about once, and a second `Enter` means
+    it — answered from the listing, never from the disk.
+    """
+    run.close()
+    chooser = Run(run.display, run.log.parent, fixture, ["--choose-save", "draft.txt"], run.instance)
+    try:
+        listed(chooser)
+        chooser.drive("text notes\nsleep 300\nkey enter\nsleep 300\n", answering=False)
+        status, uris = answered_by(chooser.process, chooser.log)
+        if status != 0 or uris != [f"file://{fixture}/notes.txt"]:
+            raise Failure(f"the save answered {status} {uris}")
+    finally:
+        chooser.close()
+
+    again = Run(run.display, run.log.parent, fixture, ["--choose-save", "file-1.txt"], run.instance)
+    try:
+        listed(again)
+        again.drive("key enter\nsleep 400\nkey f12\nsleep 200\n")
+        if again.process.poll() is not None:
+            raise Failure("a save over a name already there did not ask first")
+        again.drive("key enter\nsleep 300\n", answering=False)
+        status, uris = answered_by(again.process, again.log)
+        if status != 0 or uris != [f"file://{fixture}/file-1.txt"]:
+            raise Failure(f"the replacement answered {status} {uris}")
+    finally:
+        again.close()
+
+    # And `Escape` is Cancel, which is a status and no answer at all.
+    cancelled = Run(run.display, run.log.parent, fixture, ["--choose-open"], run.instance)
+    try:
+        listed(cancelled)
+        cancelled.drive("key escape\nsleep 300\n", answering=False)
+        status, uris = answered_by(cancelled.process, cancelled.log)
+        if status != 1 or uris:
+            raise Failure(f"Escape answered {status} {uris}")
+    finally:
+        cancelled.close()
+
+
+def a_chooser_opens(flag: str) -> None:
+    """Waits for a `skerry` started with `flag` to have drawn, and to have the
+    keyboard: the portal started it, so there is no `Run` to ask."""
+    deadline = time.time() + PATIENCE
+    while time.time() < deadline:
+        for entry in Path("/proc").iterdir():
+            with contextlib.suppress(OSError):
+                if entry.name.isdigit() and flag.encode() in entry.joinpath("cmdline").read_bytes():
+                    # The first frame, and a compositor's focus on a new window,
+                    # are both a moment after the process exists.
+                    time.sleep(2.0)
+                    return
+        time.sleep(0.1)
+    raise Failure(f"no chooser was started with {flag}")
+
+
+@scenario("the-file-chooser-portal-is-answered-by-a-window", fresh=True)
+def the_file_chooser_portal(run: Run, fixture: Path) -> None:
+    """**The portal's own call**, made by `gdbus` as `xdg-desktop-portal` makes it.
+
+    `skerry --portal` takes `org.freedesktop.impl.portal.desktop.skerry`;
+    `OpenFile` starts a chooser window over the folder the call names, a person
+    picks a file in it, and the reply is the portal's `(u a{sv})` with the file's
+    URI under `uris`. Then `SaveFile`, cancelled, whose answer is `1` and no URI.
+    """
+    if not shutil.which("dbus-daemon") or not shutil.which("gdbus"):
+        raise Skipped("no dbus-daemon or gdbus to make the portal's call with")
+    run.close()
+    home = run.log.parent / "portal"
+    home.mkdir(parents=True, exist_ok=True)
+    bus = PrivateBus(home)
+    speaking = {"DBUS_SESSION_BUS_ADDRESS": bus.address}
+    portal = subprocess.Popen(
+        [str(SKERRY), "--portal"],
+        env=with_server(speaking),
+        stdout=(home / "portal.log").open("w"),
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+
+    def call(method: str, options: str) -> subprocess.Popen:
+        return subprocess.Popen(
+            [
+                "gdbus", "call", "--session", "--timeout", "60",
+                "--dest", "org.freedesktop.impl.portal.desktop.skerry",
+                "--object-path", "/org/freedesktop/portal/desktop",
+                "--method", f"org.freedesktop.impl.portal.FileChooser.{method}",
+                "/org/freedesktop/portal/desktop/request/1_1/t", "test.app", "", "Pick one", options,
+            ],
+            env=with_server(speaking),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+
+    try:
+        folder = "".join(f"{byte}, " for byte in str(fixture).encode()) + "0"
+        asked = call("OpenFile", f"{{'current_folder': <[byte {folder}]>}}")
+        a_chooser_opens("--choose-open")
+        send("text file-1.txt\nsleep 400\nkey enter\nsleep 300\n")
+        out, _ = asked.communicate(timeout=WAITING)
+        if not out.startswith("(uint32 0,") or f"file://{fixture}/file-1.txt" not in out:
+            raise Failure(f"OpenFile answered {out!r}")
+
+        saving = call("SaveFile", "{'current_name': <'draft.txt'>}")
+        a_chooser_opens("--choose-save")
+        send("key escape\nsleep 300\n")
+        out, _ = saving.communicate(timeout=WAITING)
+        if not out.startswith("(uint32 1,"):
+            raise Failure(f"a cancelled SaveFile answered {out!r}")
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(os.getpgid(portal.pid), signal.SIGTERM)
+        bus.stop()
+
+
 @scenario("an-input-method-composes-into-a-field")
 def input_method(run: Run, fixture: Path) -> None:
     """A real input method types into the rename field.

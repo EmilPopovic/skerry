@@ -37,6 +37,7 @@ pub mod apps;
 pub mod atspi;
 pub mod bus;
 pub mod entry;
+pub mod filechooser;
 pub mod icons;
 pub mod launch;
 pub mod mime;

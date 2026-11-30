@@ -114,6 +114,7 @@ fn chrome_of<'a>(
     dividers: &'a [crate::panes::Divider],
 ) -> Chrome<'a> {
     Chrome {
+        chooser: None,
         keys: None,
         stats: false,
         // **A bench has no history and draws none.** The strip is zero-height in

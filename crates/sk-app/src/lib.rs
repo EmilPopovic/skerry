@@ -34,6 +34,7 @@ mod archive;
 mod bench;
 mod capture;
 mod cells;
+mod chooser;
 mod colours;
 mod commands;
 mod complete;
@@ -58,6 +59,7 @@ mod pagetext;
 mod palette;
 mod pane;
 mod panes;
+mod portal;
 mod previews;
 mod properties;
 mod quicklook;
@@ -74,6 +76,9 @@ mod views;
 mod word;
 
 pub use app::{App, Options};
+pub use chooser::{Choosing, Mode as ChoosingMode, uris as chosen_uris};
+pub use portal::serve_the_portal;
+pub use sk_model::i18n::lookup;
 
 pub use bench::{Bench, run as bench};
 pub use capture::{Capture, run as capture};

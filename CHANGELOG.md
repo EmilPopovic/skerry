@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Skerry can be the file chooser other applications open, through the desktop's
+  file chooser portal: turn on "Pick files for other applications" in Settings
+  (`Ctrl ,`). Browsers' Open and Save dialogs are then Skerry windows.
 - Compress a selection into a `.zip` or a `.tar.gz` beside it, from the row
   menu's Compress, `Ctrl+Alt+X` or `Ctrl+Alt+Shift+X`. `Ctrl+Z` takes the archive
   away again.

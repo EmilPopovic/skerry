@@ -183,6 +183,19 @@ pub struct Chrome<'a> {
     pub hovered_plus: bool,
     /// Where a tab being dragged would land, while one is.
     pub tab_drop: Option<crate::panes::Drop>,
+    /// The strip of a window choosing files for another application, which is
+    /// drawn where the history strip would be — ADR 0048.
+    pub chooser: Option<ChooserView<'a>>,
+}
+
+/// What the chooser's strip says and holds.
+pub struct ChooserView<'a> {
+    /// The other application's question.
+    pub title: &'a str,
+    /// What the button that ends it says.
+    pub accept: &'a str,
+    /// The name being typed, for a save.
+    pub field: Option<&'a Field>,
 }
 
 /// One of a quick look's four controls.
@@ -331,6 +344,10 @@ pub struct Hits {
     /// ungrouped details list and nowhere else, so a double click on a grouped
     /// list's name committed the rename and opened the file behind it.
     pub name_field: Option<Area>,
+    /// The chooser's two buttons and its name field, while it is choosing.
+    pub choose_cancel: Option<Area>,
+    pub choose_accept: Option<Area>,
+    pub choose_field: Option<Area>,
     /// The two buttons of the delete-for-good question, while it is up.
     pub erase_cancel: Option<Area>,
     pub erase_delete: Option<Area>,
@@ -466,10 +483,7 @@ pub fn draw(
     // are describing.
     let here = focused_leaf(chrome, focus);
     status(painter, pane, layout, chrome, diagnostics, hits);
-    if let Some(edits) = chrome.edits {
-        let (open, offset) = chrome.history;
-        history_at(painter, edits, layout.history, open, offset, chrome.hovered_edit, hits);
-    }
+    strip(painter, layout, chrome, hits);
     if chrome.filtering || !pane.filter.is_empty() {
         find_popup(painter, pane, here, chrome.filtering, hits);
     }
@@ -2730,14 +2744,18 @@ fn setting_control(
     // false one.
     match row.kind() {
         crate::settings::Kind::Either { yes, no } => {
+            let read = match row {
+                crate::settings::Row::Chooser => panel.chooser,
+                _ => panel.handler,
+            };
             let on = match row {
                 crate::settings::Row::Of(setting) => values.yes(setting),
-                _ => panel.handler.unwrap_or(false),
+                _ => read.unwrap_or(false),
             };
-            // The handler row says nothing at all until the job has read
-            // `mimeapps.list`: neither word is lit, rather than *No* being
+            // The two rows about the desktop say nothing at all until a job has
+            // read its files: neither word is lit, rather than *No* being
             // asserted and wrong for as long as a read takes.
-            let known = !matches!(row, crate::settings::Row::Handler if panel.handler.is_none());
+            let known = matches!(row, crate::settings::Row::Of(_)) || read.is_some();
             for (label, chosen, aim) in [
                 (i18n::lookup(no), known && !on, SettingAim::No),
                 (i18n::lookup(yes), known && on, SettingAim::Yes),
@@ -3054,6 +3072,91 @@ fn erase_buttons(painter: &mut Painter<'_>, at: (Area, f32), asking: (bool, Ask)
     }
     hits.erase_cancel = Some(cancel);
     hits.erase_delete = Some(delete);
+}
+
+/// What goes between the list and the status line: a chooser's strip in a
+/// window that is choosing, and the history in every other.
+fn strip(painter: &mut Painter<'_>, layout: &Layout, chrome: &Chrome<'_>, hits: &mut Hits) {
+    if let Some(chooser) = &chrome.chooser {
+        chooser_bar(painter, layout.history, chooser, hits);
+    } else if let Some(edits) = chrome.edits {
+        let (open, offset) = chrome.history;
+        history_at(painter, edits, layout.history, open, offset, chrome.hovered_edit, hits);
+    }
+}
+
+/// How tall the chooser's strip is, in logical pixels.
+pub const CHOOSER_HEIGHT: f32 = 52.0;
+
+/// The chooser's strip: the question, the name for a save, Cancel and the
+/// button that ends it — ADR 0048.
+///
+/// **The erase question's buttons, at the erase question's size**, because they
+/// are the same two answers to the same kind of question, and a second shape of
+/// button would be a second thing a person has to learn is a button.
+fn chooser_bar(painter: &mut Painter<'_>, area: Area, chooser: &ChooserView<'_>, hits: &mut Hits) {
+    let theme = *painter.theme;
+    let metrics = theme.metrics;
+    fill(painter, area, theme.palette.chrome);
+    painter.hairline(0.0, area.y, area.width, theme.palette.divider);
+    let (w, h) = ERASE_BUTTON;
+    let top = area.y + (area.height - h) / 2.0;
+    let accept_width =
+        (text_width(painter, chooser.accept, metrics.text_size, false) + 32.0).max(w);
+    let accept =
+        Area { x: area.right() - ERASE_PAD - accept_width, y: top, width: accept_width, height: h };
+    let cancel = Area { x: accept.x - w - ERASE_GAP, y: top, width: w, height: h };
+    for (button, label, primary) in
+        [(cancel, i18n::lookup("choose.cancel"), false), (accept, chooser.accept, true)]
+    {
+        let shape = painter.rect(button.x, button.y, button.width, button.height);
+        let colour = if primary { theme.palette.accent } else { theme.palette.background };
+        painter.list.rect(shape, colour, painter.px(metrics.radius));
+        if !primary {
+            let ring = painter.snap(1.0).max(1.0);
+            painter.list.stroke(shape, theme.palette.divider, painter.px(metrics.radius), ring);
+        }
+        let ink = if primary { theme.palette.selected_text } else { theme.palette.text };
+        let baseline = painter.baseline(button.y, button.height, metrics.text_size);
+        let text = text_width(painter, label, metrics.text_size, false);
+        let x = button.x + (button.width - text).max(0.0) / 2.0;
+        line(painter, label, TextStyle::new(metrics.text_size, ink), x, button.width, baseline);
+    }
+    hits.choose_cancel = Some(cancel);
+    hits.choose_accept = Some(accept);
+
+    let left = area.x + metrics.gutter;
+    let room = (cancel.x - ERASE_GAP - left).max(0.0);
+    let baseline = painter.baseline(area.y, area.height, metrics.text_size);
+    let Some(field) = chooser.field else {
+        hits.choose_field = None;
+        let style = TextStyle::new(metrics.text_size, theme.palette.dim);
+        line(painter, chooser.title, style, left, room, baseline);
+        return;
+    };
+    // A save: the question on the left in what room it can have, and the name
+    // filling the rest, because the name is what is being asked for.
+    let label = i18n::lookup("choose.name");
+    let label_width = text_width(painter, label, metrics.text_size, false);
+    line(
+        painter,
+        label,
+        TextStyle::new(metrics.text_size, theme.palette.dim),
+        left,
+        label_width,
+        baseline,
+    );
+    let box_left = left + label_width + 10.0;
+    let field_area =
+        Area { x: box_left, y: top, width: (cancel.x - ERASE_GAP - box_left).max(40.0), height: h };
+    let shape = painter.rect(field_area.x, field_area.y, field_area.width, field_area.height);
+    painter.list.rect(shape, theme.palette.background, painter.px(metrics.radius));
+    let ring = painter.snap(1.0).max(1.0);
+    painter.list.stroke(shape, theme.palette.accent, painter.px(metrics.radius), ring);
+    let style = TextStyle::new(metrics.text_size, theme.palette.text);
+    let baseline = painter.baseline(field_area.y, field_area.height, metrics.text_size);
+    field_text(painter, field_area, field.into(), style, NAME_INSET, baseline);
+    hits.choose_field = Some(field_area);
 }
 
 fn clash_panel(
@@ -6350,6 +6453,7 @@ mod tests {
         {
             let mut painter = Painter { list: &mut list, fonts, cache, theme, scale: 1.25 };
             let chrome = Chrome {
+                chooser: None,
                 quick_look: None,
                 settings: None,
                 hovered_look: None,
