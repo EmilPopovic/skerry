@@ -49,6 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A browser's "Show in folder" lands on the file when it has to start Skerry,
   and when Skerry is running but another file manager had the desktop's name
   when it started. It used to open the last session instead.
+- A file dragged out of Skerry and dropped in another application on Wayland
+  no longer leaves Skerry still carrying it until `Escape`.
 - Markdown preview no longer holds the window on long or deeply nested
   documents.
 - A session file with a non-ASCII sort token no longer crashes startup.

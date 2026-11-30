@@ -1543,6 +1543,14 @@ pub struct App {
     /// gesture. Whichever arrives first does the work; this is how the other one
     /// knows not to do it again.
     dropped: bool,
+    /// Whether the display server said a drag out of this window ended.
+    ///
+    /// **Acted on at the next pointer event, not when it arrives.** Hyprland
+    /// sends `dnd_drop_performed` between the `leave` and the `drop` of a drop
+    /// onto this very window — measured, `a-drag-held-over-a-folder-opens-it`
+    /// — so ending the drag on the spot left that drop with nothing to land.
+    /// By the next pointer event any drop here has been taken.
+    out_ended: bool,
     /// Which page each document was last left on, most recent first.
     ///
     /// **Because reopening a manual at page one is losing somebody's place.** A
@@ -2164,6 +2172,7 @@ impl App {
             band: None,
             files_drag: None,
             dropped: false,
+            out_ended: false,
             pages_left_at: Vec::new(),
             raises: (0, 0),
             a11y: None,
@@ -2690,6 +2699,7 @@ impl App {
             }
             Event::KeyUp(key) => self.drag_modifier(key.mods),
             Event::PointerMoved { position, mods } => {
+                self.let_go_of_what_landed_elsewhere();
                 self.drag_modifier(*mods);
                 self.moved(*position);
             }
@@ -2705,6 +2715,11 @@ impl App {
                 }
             }
             Event::Dropped { position } => self.take_drop(*position),
+            // **Ours, landed somewhere else.** The button came up over another
+            // application, so this window never saw it, and the files stayed in
+            // hand — the card drawn, and the next click anywhere in the list a
+            // drop — until `Escape`.
+            Event::DragOutEnded => self.out_ended = true,
             Event::PointerLeft => {
                 // Every hover, and each of them taken: `||` short-circuits, so a
                 // pointer leaving a row left a breadcrumb lit and a window button
@@ -2725,30 +2740,11 @@ impl App {
             }
             Event::Button { button, pressed, position, clicks, mods } => match button {
                 Button::Primary if *pressed => {
+                    self.let_go_of_what_landed_elsewhere();
                     self.press(*position, *clicks, mods.ctrl, mods.shift, commands);
                 }
                 Button::Primary => {
-                    let position = *position;
-                    // **A drag that ends inside this window is ours to finish.**
-                    // The display server is told to let go: it cannot arrange a
-                    // drop onto a surface the pointer is already on, and a source
-                    // left alive outlives the gesture — measured, one compositor
-                    // sends a single `enter` after the button is already up and
-                    // then nothing at all.
-                    //
-                    // **Any pane's list, not the focused one's.** This asked
-                    // about `placement.here`, so a drop into the *other* half of
-                    // a split released a button the server still thought was
-                    // dragging: the files moved and the gesture never ended,
-                    // leaving a drag over the window that nothing could clear.
-                    let inside = self.pane_under(position).is_some();
-                    if inside && self.window.dragging_out() {
-                        self.window.cancel_drag();
-                    }
-                    if !std::mem::take(&mut self.dropped) {
-                        self.drop_files(crate::view::DropVerb::held(*mods), position);
-                    }
-                    self.release();
+                    self.primary_released(*position, crate::view::DropVerb::held(*mods));
                 }
                 Button::Secondary if *pressed => self.open_menu(*position),
                 Button::Middle if *pressed => self.middle_press(*position, commands),
@@ -11828,6 +11824,46 @@ frame_p50_us={} frame_p99_us={} frames={} over={} saves={} keys={} stats={}",
         drag.paths.is_empty().then(|| self.panes.focused().path.clone())
     }
 
+    /// The primary button came up over this window.
+    fn primary_released(&mut self, position: Point, verb: crate::view::DropVerb) {
+        self.out_ended = false;
+        // **A drag that ends inside this window is ours to finish.** The display
+        // server is told to let go: it cannot arrange a drop onto a surface the
+        // pointer is already on, and a source left alive outlives the gesture —
+        // measured, one compositor sends a single `enter` after the button is
+        // already up and then nothing at all.
+        //
+        // **Any pane's list, not the focused one's.** This asked about
+        // `placement.here`, so a drop into the *other* half of a split released a
+        // button the server still thought was dragging: the files moved and the
+        // gesture never ended, leaving a drag over the window that nothing could
+        // clear.
+        let inside = self.pane_under(position).is_some();
+        if inside && self.window.dragging_out() {
+            self.window.cancel_drag();
+        }
+        if !std::mem::take(&mut self.dropped) {
+            self.drop_files(verb, position);
+        }
+        self.release();
+    }
+
+    /// Ends a drag of ours that the display server says landed somewhere else.
+    ///
+    /// The button came up over another application, so this window never saw
+    /// it: without this the files stayed in hand — the card drawn, and the next
+    /// click anywhere in the list a drop — until `Escape`.
+    fn let_go_of_what_landed_elsewhere(&mut self) {
+        if !std::mem::take(&mut self.out_ended) {
+            return;
+        }
+        let ours = self.files_drag.as_ref().is_some_and(|drag| !drag.paths.is_empty());
+        if ours && !self.window.dragging_out() && self.window.dragging().is_none() {
+            self.files_drag = None;
+            self.dirty = true;
+        }
+    }
+
     /// Takes a drop from another application.
     ///
     /// Ours never reaches here with anything to read: [`Self::drop_files`] has
@@ -11835,6 +11871,7 @@ frame_p50_us={} frame_p99_us={} frames={} over={} saves={} keys={} stats={}",
     /// this window has its paths in hand rather than in a pipe.
     fn take_drop(&mut self, position: Point) {
         self.dropped = true;
+        self.out_ended = false;
         self.drag_over(position);
         let ours = self.files_drag.as_ref().is_some_and(|drag| !drag.paths.is_empty());
         if ours {

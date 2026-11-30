@@ -5687,6 +5687,14 @@ def a_drag_out_lands(run: Run, fixture: Path) -> None:
         said = peer.wait_for("dropped")
         if "file-1.txt" not in said:
             raise Failure(f"the peer received {said!r}")
+
+        # **And the drag is over here too.** The release went to the peer, so
+        # this window never saw the button come up — and it kept carrying the
+        # files until somebody pressed `Escape`. Asked with the pointer back over
+        # the window, which is where a person sees the card that should be gone.
+        peer.yield_focus(run)
+        run.drive(f"move {from_point[0]:.1f} {from_point[1]:.1f}\nsleep 400\nkey f12\nsleep 200\n")
+        until(run, dragging="false", drag_out="false", drag_in="false")
     finally:
         peer.close()
 
