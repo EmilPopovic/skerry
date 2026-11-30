@@ -361,12 +361,14 @@ fn main() -> std::process::ExitCode {
         }
     }
 
-    let named_path = path.clone();
-    let path = path.or_else(home).unwrap_or_else(|| PathBuf::from("/"));
     // `.` and `../..` are legitimate arguments and illegitimate things to show in
     // a path bar. Resolved here rather than in the pane, because a pane's path is
-    // the answer to "where am I" and should never have needed resolving.
-    let path = std::fs::canonicalize(&path).unwrap_or(path);
+    // the answer to "where am I" and should never have needed resolving — and
+    // **before the hand-over**, because a running instance resolves a relative
+    // path against its own working directory, which is not this shell's: `skerry
+    // .` opened wherever the first window had been started from.
+    let named_path = path.map(|path| resolved(&path));
+    let path = named_path.clone().or_else(home).unwrap_or_else(|| PathBuf::from("/"));
 
     let scale_120 = forced_scale.unwrap_or(120);
     let outcome = match (capture, bench) {
@@ -466,6 +468,16 @@ fn parse_size(text: &str) -> Option<(u32, u32)> {
 fn parse_scale(text: &str) -> Option<u32> {
     let percent: u32 = text.trim_end_matches('%').parse().ok()?;
     (50..=400).contains(&percent).then(|| percent * 120 / 100)
+}
+
+/// `path` made absolute, with its links and its dots resolved where it exists.
+///
+/// A path that does not exist is still made absolute, so the pane that fails to
+/// read it names the folder this shell meant rather than one relative to nothing.
+fn resolved(path: &std::path::Path) -> PathBuf {
+    std::fs::canonicalize(path)
+        .or_else(|_| std::path::absolute(path))
+        .unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn home() -> Option<PathBuf> {

@@ -44,6 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `skerry .` (or any relative path) opens that folder when a window is already
+  running, rather than one relative to where that window was started.
 - Markdown preview no longer holds the window on long or deeply nested
   documents.
 - A session file with a non-ASCII sort token no longer crashes startup.

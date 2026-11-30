@@ -10407,6 +10407,23 @@ def one_instance(run: Run, fixture: Path) -> None:
         raise Failure(f"handing over took {elapsed:.1f}s")
     until(run, path=str(inner))
 
+    # **`skerry .` from a shell somewhere else.** The running window has its own
+    # working directory, so a `.` handed over as `.` opened wherever the first
+    # window had been started from.
+    elsewhere = fixture / "beta"
+    done = subprocess.run(
+        [str(SKERRY), "."],
+        cwd=elsewhere,
+        env=run.environment,
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    if done.returncode != 0:
+        raise Failure(f"`skerry .` exited {done.returncode}: {done.stderr[:300]}")
+    until(run, path=str(elsewhere))
+
 
 @scenario("a-second-skerry-naming-nothing-opens-a-window", fresh=True, bus=True)
 def another_window(run: Run, fixture: Path) -> None:
