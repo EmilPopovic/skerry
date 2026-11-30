@@ -22,11 +22,12 @@ members = [
 ]
 
 [workspace.package]
-# **A pre-release version, and the first one that is public.** `0.1.0-alpha.1`
-# rather than `0.1.0`: the milestones this has not reached are listed in
-# `docs/08-roadmap.md`, and a version that claims otherwise is the first thing a
-# reader would have to discount. `skerry --version` prints this and the commit.
-version = "0.1.0-alpha.1"
+# **A pre-release version.** `1.0.0-alpha.4` rather than `1.0.0`: the
+# milestones this has not reached are listed in `docs/08-roadmap.md`, and a
+# version that claims otherwise is the first thing a reader would have to
+# discount. It is also the release's tag less its `v`, which `tools/package.py`
+# refuses to differ. `skerry --version` prints this and the commit.
+version = "1.0.0-alpha.4"
 edition = "2024"
 license = "Apache-2.0"
 rust-version = "1.90"

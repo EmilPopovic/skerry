@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "a11y-registry"
-version = "0.1.0-alpha.1"
+version = "1.0.0-alpha.4"
 dependencies = [
  "sk-desktop",
 ]
@@ -979,7 +979,7 @@ checksum = "8ee5873ec9cce0195efcb7a4e9507a04cd49aec9c83d0389df45b1ef7ba2e649"
 
 [[package]]
 name = "sk-app"
-version = "0.1.0-alpha.1"
+version = "1.0.0-alpha.4"
 dependencies = [
  "sk-cmd",
  "sk-desktop",
@@ -996,7 +996,7 @@ dependencies = [
 
 [[package]]
 name = "sk-cmd"
-version = "0.1.0-alpha.1"
+version = "1.0.0-alpha.4"
 dependencies = [
  "sk-model",
  "sk-plat",
@@ -1004,7 +1004,7 @@ dependencies = [
 
 [[package]]
 name = "sk-desktop"
-version = "0.1.0-alpha.1"
+version = "1.0.0-alpha.4"
 dependencies = [
  "libc",
  "rustix",
@@ -1015,7 +1015,7 @@ dependencies = [
 
 [[package]]
 name = "sk-fs"
-version = "0.1.0-alpha.1"
+version = "1.0.0-alpha.4"
 dependencies = [
  "libc",
  "rustix",
@@ -1025,7 +1025,7 @@ dependencies = [
 
 [[package]]
 name = "sk-gpu"
-version = "0.1.0-alpha.1"
+version = "1.0.0-alpha.4"
 dependencies = [
  "sk-model",
  "sk-plat",
@@ -1036,7 +1036,7 @@ dependencies = [
 
 [[package]]
 name = "sk-index"
-version = "0.1.0-alpha.1"
+version = "1.0.0-alpha.4"
 dependencies = [
  "rustix",
  "sk-model",
@@ -1045,11 +1045,11 @@ dependencies = [
 
 [[package]]
 name = "sk-model"
-version = "0.1.0-alpha.1"
+version = "1.0.0-alpha.4"
 
 [[package]]
 name = "sk-plat"
-version = "0.1.0-alpha.1"
+version = "1.0.0-alpha.4"
 dependencies = [
  "rustix",
  "sk-model",
@@ -1062,7 +1062,7 @@ dependencies = [
 
 [[package]]
 name = "sk-preview"
-version = "0.1.0-alpha.1"
+version = "1.0.0-alpha.4"
 dependencies = [
  "libc",
  "rustix",
@@ -1072,7 +1072,7 @@ dependencies = [
 
 [[package]]
 name = "sk-text"
-version = "0.1.0-alpha.1"
+version = "1.0.0-alpha.4"
 dependencies = [
  "rustix",
  "sk-model",
@@ -1081,7 +1081,7 @@ dependencies = [
 
 [[package]]
 name = "sk-ui"
-version = "0.1.0-alpha.1"
+version = "1.0.0-alpha.4"
 dependencies = [
  "libc",
  "sk-gpu",
@@ -1093,14 +1093,14 @@ dependencies = [
 
 [[package]]
 name = "sk-util"
-version = "0.1.0-alpha.1"
+version = "1.0.0-alpha.4"
 dependencies = [
  "rustix",
 ]
 
 [[package]]
 name = "skerry"
-version = "0.1.0-alpha.1"
+version = "1.0.0-alpha.4"
 dependencies = [
  "sk-app",
  "sk-plat",
@@ -1109,7 +1109,7 @@ dependencies = [
 
 [[package]]
 name = "skerry-archive"
-version = "0.1.0-alpha.1"
+version = "1.0.0-alpha.4"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -1120,7 +1120,7 @@ dependencies = [
 
 [[package]]
 name = "skerry-drive"
-version = "0.1.0-alpha.1"
+version = "1.0.0-alpha.4"
 dependencies = [
  "rustix",
  "wayland-client",
@@ -1132,7 +1132,7 @@ dependencies = [
 
 [[package]]
 name = "skerry-preview-doc"
-version = "0.1.0-alpha.1"
+version = "1.0.0-alpha.4"
 dependencies = [
  "png",
  "sk-preview",
@@ -1140,7 +1140,7 @@ dependencies = [
 
 [[package]]
 name = "skerry-thumbnailer"
-version = "0.1.0-alpha.1"
+version = "1.0.0-alpha.4"
 dependencies = [
  "png",
  "resvg",

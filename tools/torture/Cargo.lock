@@ -297,7 +297,7 @@ dependencies = [
 
 [[package]]
 name = "sk-fs"
-version = "0.1.0-alpha.1"
+version = "1.0.0-alpha.4"
 dependencies = [
  "libc",
  "rustix",
@@ -307,20 +307,14 @@ dependencies = [
 
 [[package]]
 name = "sk-model"
-version = "0.1.0-alpha.1"
+version = "1.0.0-alpha.4"
 
 [[package]]
 name = "sk-util"
-version = "0.1.0-alpha.1"
+version = "1.0.0-alpha.4"
 dependencies = [
  "rustix",
 ]
-
-[[package]]
-name = "smallvec"
-version = "1.15.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ed6a63f02c8539c91a8685a86f4099661ba3da017932f6ebbea6de3f0fa7c90"
 
 [[package]]
 name = "skerry-torture"
@@ -333,6 +327,12 @@ dependencies = [
  "sk-model",
  "sk-util",
 ]
+
+[[package]]
+name = "smallvec"
+version = "1.15.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8ed6a63f02c8539c91a8685a86f4099661ba3da017932f6ebbea6de3f0fa7c90"
 
 [[package]]
 name = "syn"

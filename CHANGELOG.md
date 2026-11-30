@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-alpha.4] - 2026-11-30
+
 ### Added
 
 - Skerry can be the file chooser other applications open, through the desktop's
