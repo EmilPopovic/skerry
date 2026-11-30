@@ -43,7 +43,7 @@ pub const ON_ROW: &[&[&str]] = &[
     &["go.open", "menu.open_in", "menu.open_with", "view.quick_look"],
     &["file.copy", "file.cut", "file.paste"],
     &["file.copy_path", "file.copy_content"],
-    &["file.extract"],
+    &["file.extract", "menu.compress"],
     &["file.duplicate", "file.rename", "file.trash", "file.delete"],
     // **Pin, on a row, is about the row.** A folder somebody has found is the
     // commonest thing they want on the list of places, and reaching it used to
@@ -285,9 +285,20 @@ pub const PANES: Submenu = Submenu {
     shorts: &[],
 };
 
+/// The two kinds of archive a selection can be packed into — ADR 0047.
+pub const COMPRESS: Submenu = Submenu {
+    id: "menu.compress",
+    name: "menu.compress",
+    groups: &[&["file.compress_zip", "file.compress_targz"]],
+    shorts: &[
+        ("file.compress_zip", "menu.compress.zip"),
+        ("file.compress_targz", "menu.compress.targz"),
+    ],
+};
+
 /// Every submenu a table may name.
 pub const SUBMENUS: &[&Submenu] =
-    &[&OPEN_IN, &COLOUR, &VIEW, &SORT, &GROUP, &INDEX, &OPERATION, &PANES];
+    &[&OPEN_IN, &COLOUR, &VIEW, &SORT, &GROUP, &INDEX, &OPERATION, &PANES, &COMPRESS];
 
 /// The Open with row's identifier, which doubles as the catalogue key for its
 /// name. Not a [`Submenu`]: its rows are what a job finds, not a table.

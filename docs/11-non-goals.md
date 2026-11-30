@@ -16,11 +16,13 @@ review by pointing at this file rather than by re-arguing it.
   renamed, dragged or watched.
 - **An embedded terminal.** See below.
 - **A bundled image editor, media player or archive manager.** Launch the user's.
-  Reading one is not managing one: `Space` lists what is inside an archive and
-  `Extract` unpacks it, which is what a file manager does with a download — while
-  *creating* one, adding to one, encrypting one or repairing one is the program
-  this declines to be
-  ([ADR 0032](adr/0032-an-archive-is-unpacked-by-a-child-that-can-only-write-where-the-files-go.md)).
+  Reading one is not managing one: `Space` lists what is inside an archive,
+  `Extract` unpacks it and `Compress` packs a selection into a zip or a `.tar.gz`,
+  which is what a file manager does with a download and with a folder about to be
+  sent — while adding to one, encrypting one or repairing one is the program this
+  declines to be
+  ([ADR 0032](adr/0032-an-archive-is-unpacked-by-a-child-that-can-only-write-where-the-files-go.md),
+  [ADR 0047](adr/0047-an-archive-is-packed-by-the-same-child-writing-one-file.md)).
 - **A document viewer.** The preview shows a page, selects and copies its words and
   finds text on the one in front of you — [ADR
   0024](adr/0024-a-page-arrives-with-its-words.md) — because the panel already

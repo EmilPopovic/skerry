@@ -106,6 +106,16 @@ pub fn take_the_name(path: Option<&std::path::Path>) -> (Standing, Option<Bus>) 
     match bus.request_name(NAME) {
         Named::Ours => ours(bus),
         Named::Already => {
+            // **Started by the bus to deliver a call, which is not a launch.**
+            // The running window owns our name but not the desktop's — Nautilus
+            // had `FileManager1` when it started, and let go of it since — so the
+            // bus found nobody to answer a browser's *Show in folder* and started
+            // this program from its `.service` file. Treated as a launch naming
+            // nothing, it opened a window on the saved session and never took the
+            // name, and the call that started it went unanswered.
+            if paths.is_empty() && activated() && relay(&mut bus) {
+                return (Standing::Second, None);
+            }
             // **A launch that names nothing asks for a window.** Handing it over
             // asked the running one to come forward with no token to do it on,
             // which a Wayland compositor refuses — so clicking the launcher a
@@ -230,6 +240,65 @@ fn answers(bus: &mut Bus) -> bool {
     bus.call(call).is_some()
 }
 
+/// Whether the bus started this process to deliver a call to it.
+///
+/// `dbus-daemon` sets `DBUS_STARTER_BUS_TYPE` in the environment of every
+/// service it activates — the specification's "Message Bus Starting Services",
+/// and the variable a service reads to find the bus that started it.
+fn activated() -> bool {
+    std::env::var_os("DBUS_STARTER_BUS_TYPE").is_some()
+}
+
+/// Takes `FileManager1` for long enough to pass what the bus is holding for it
+/// to the window that is running. Whether anything was passed on.
+///
+/// **This process then exits and the name goes with it**, so the next call
+/// starts another one and is passed on the same way: a few milliseconds of
+/// process per call, against a window that would have to watch the bus to
+/// learn that the name had come free — a subscription, which ADR 0023 has not
+/// taken on.
+fn relay(bus: &mut Bus) -> bool {
+    if bus.request_name(FILE_MANAGER) != Named::Ours {
+        return false;
+    }
+    // The call that started us arrives the moment the name is ours. Anything
+    // behind it arrives close behind, so the wait for more is short.
+    let mut wait = std::time::Duration::from_secs(5);
+    let mut passed = false;
+    while let Some(message) = bus.receive_within(wait) {
+        wait = std::time::Duration::from_millis(250);
+        if message.kind != Kind::Call {
+            continue;
+        }
+        let member = message.member.clone().unwrap_or_default();
+        if message.interface.as_deref() == Some("org.freedesktop.DBus.Introspectable") {
+            let _ = bus.reply(&message, vec![Value::Str(INTROSPECTION.to_owned())]);
+            continue;
+        }
+        if !matches!(member.as_str(), "ShowFolders" | "ShowItems" | "ShowItemProperties") {
+            let _ = bus.refuse(
+                &message,
+                "org.freedesktop.DBus.Error.UnknownMethod",
+                "this file manager does not have that method",
+            );
+            continue;
+        }
+        // The same method, the same URIs and the caller's own startup id, to the
+        // object the window serves under both names.
+        let call = Message::call(NAME, OBJECT, FILE_MANAGER, &member, message.body.clone());
+        match bus.call_for(call) {
+            Ok(_) => {
+                passed = true;
+                let _ = bus.reply(&message, Vec::new());
+            }
+            Err(error) => {
+                let _ = bus.refuse(&message, "org.freedesktop.DBus.Error.Failed", &error);
+            }
+        }
+    }
+    passed
+}
+
 /// Asks the running instance to show `paths`. Whether it answered.
 fn hand_over(bus: &mut Bus, paths: &[PathBuf]) -> bool {
     let uris = paths.iter().map(|path| Value::Str(sk_desktop::file_uri(path))).collect();
@@ -240,12 +309,26 @@ fn hand_over(bus: &mut Bus, paths: &[PathBuf]) -> bool {
         "ShowFolders",
         vec![
             Value::Array(uris),
-            // The startup id, which is how a desktop hands focus over. We have none
-            // to pass on, and an empty string is what the specification says to send.
-            Value::Str(String::new()),
+            // The startup id, which is how a desktop hands focus over: the one
+            // whoever launched us was given, where there is one, and otherwise the
+            // empty string the specification says to send.
+            Value::Str(launch_token()),
         ],
     );
     bus.call(call).is_some()
+}
+
+/// The activation token this process was launched with, or nothing.
+///
+/// `XDG_ACTIVATION_TOKEN` on Wayland and `DESKTOP_STARTUP_ID` on X11 — the
+/// [startup-notification](https://specifications.freedesktop.org/startup-notification-spec/)
+/// and `xdg_activation_v1` names for one thing. Passed on rather than spent,
+/// because the window that has to come forward is the running one's.
+fn launch_token() -> String {
+    ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"]
+        .into_iter()
+        .find_map(|name| std::env::var(name).ok().filter(|it| !it.is_empty()))
+        .unwrap_or_default()
 }
 
 /// Answers the bus until it goes away.

@@ -279,6 +279,15 @@ impl State {
     fn logical_point(&self, x: f64, y: f64) -> Point {
         Point::new(x as f32, y as f32)
     }
+
+    /// Says that a drag out of this window is over, unless it is over *this*
+    /// window — a drop here is reported as one, and ending the drag first would
+    /// leave the drop with nothing to land.
+    fn end_a_drag_out(&mut self) {
+        if self.drags.over.is_none() {
+            self.events.push_back(Event::DragOutEnded);
+        }
+    }
 }
 
 /// Every global this window asks the compositor for, bound once.

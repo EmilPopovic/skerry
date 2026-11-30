@@ -184,6 +184,18 @@ pub enum Change {
         /// nine hundred into the folder the first one is in.
         only: Vec<String>,
     },
+    /// An archive made out of entries of one folder.
+    ///
+    /// **[`Self::Unpacked`] the other way round** — [ADR
+    /// 0047](../../../docs/adr/0047-an-archive-is-packed-by-the-same-child-writing-one-file.md).
+    /// Undone by trashing the archive, and, like an unpack, redone by the
+    /// caller, because packing is the same sandboxed child.
+    Packed {
+        /// What went in, all in one folder.
+        sources: Vec<PathBuf>,
+        /// The archive that was made, whose extension says which kind.
+        archive: PathBuf,
+    },
     /// Something moved into the trash, with both files the specification puts
     /// there so the undo can take both away.
     Trashed {
@@ -240,6 +252,7 @@ impl Change {
             // The folder the files went into, which is what a person is looking
             // for after an extraction.
             Self::Unpacked { root, .. } => root,
+            Self::Packed { archive, .. } => archive,
             // Both are gone, so the cursor goes where they were: the listing
             // finds nothing there and leaves it on the neighbour, which is the
             // row a person deleting several in a row needs it on.
@@ -289,6 +302,7 @@ impl Change {
             Self::Renamed { to, .. } => ("history.renamed", named(to)),
             Self::Copied { destination, .. } => ("history.copied", named(destination)),
             Self::Unpacked { root, .. } => ("history.unpacked", named(root)),
+            Self::Packed { archive, .. } => ("history.packed", named(archive)),
             Self::Trashed { original, .. } => ("history.trashed", named(original)),
             Self::Erased { path } => ("history.erased", named(path)),
             Self::Edited { path, .. } => ("history.edited", named(path)),
@@ -319,6 +333,9 @@ impl Change {
             Self::Copied { source, .. } => Some(source),
             // Neither did the archive, and it is the row the folder came from.
             Self::Unpacked { archive, .. } => Some(archive),
+            // What went in is still there, and the first of it is the row the
+            // archive was made from.
+            Self::Packed { sources, .. } => sources.first().map(PathBuf::as_path),
             Self::Trashed { original, .. } => Some(original),
             // Neither an edit nor a chmod moves anything, so undoing one leaves
             // the cursor where it is.
@@ -342,6 +359,7 @@ fn many_key(one: &'static str) -> &'static str {
         "history.renamed" => "history.renamed_many",
         "history.copied" => "history.copied_many",
         "history.unpacked" => "history.unpacked_many",
+        "history.packed" => "history.packed_many",
         "history.trashed" => "history.trashed_many",
         "history.erased" => "history.erased_many",
         "history.edited" => "history.edited_many",
@@ -1079,6 +1097,7 @@ pub fn revert(bin: &Trash, change: &Change) -> Result<(), Problem> {
         Change::Copied { destination, .. } => trash(bin, destination).map(|_| ()),
         // Extraction output gets the same recoverable inverse as a copy.
         Change::Unpacked { root, .. } => trash(bin, root).map(|_| ()),
+        Change::Packed { archive, .. } => trash(bin, archive).map(|_| ()),
         // Straight back to what it held, which is the only way to undo bytes.
         Change::Edited { path, before, after } => {
             if crate::read_text(path, crate::TEXT_LIMIT)? != *after {
@@ -1137,10 +1156,10 @@ pub fn apply(bin: &Trash, change: &Change) -> Result<Change, Problem> {
         // one; `Edits::redo` recognises this variant and puts it back on the
         // queue. Reaching this arm means somebody added a second way to redo, so
         // it says what to do rather than pretending to have done it.
-        Change::Unpacked { archive, .. } => Err(Problem::new(
+        Change::Unpacked { archive, .. } | Change::Packed { archive, .. } => Err(Problem::new(
             ProblemKind::Unreadable,
             archive.display().to_string(),
-            "an unpack is redone through the queue, not through ops::apply",
+            "a pack or an unpack is redone through the queue, not through ops::apply",
         )),
         Change::Created { path, made } => {
             let (Some(parent), Some(name)) =
@@ -2588,6 +2607,28 @@ mod tests {
             // never makes one, and a test that let this pass silently would be a
             // test that let the redo path disappear.
             assert!(apply(bin, &change).is_err(), "ops::apply pretended to redo an unpack");
+        });
+    }
+
+    /// A pack is undone by trashing the archive, and the sources stay.
+    #[test]
+    fn undoing_a_pack_trashes_the_archive_and_nothing_else() {
+        with_trash("packed", |home, bin| {
+            let source = home.join("reports");
+            std::fs::create_dir_all(&source).expect("the folder");
+            std::fs::write(source.join("notes.txt"), b"kept").expect("a file");
+            let archive = home.join("reports.zip");
+            std::fs::write(&archive, b"PK\x03\x04").expect("the archive");
+
+            let change = Change::Packed { sources: vec![source.clone()], archive: archive.clone() };
+            assert_eq!(change.subject(), archive, "the cursor goes to the archive");
+            assert_eq!(change.origin(), Some(source.as_path()), "and back to what went in");
+            assert_eq!(change.summary().0, "history.packed");
+
+            revert(bin, &change).expect("the pack undoes");
+            assert!(!archive.exists(), "undo left the archive behind");
+            assert!(source.join("notes.txt").is_file(), "undo took what went in");
+            assert!(apply(bin, &change).is_err(), "ops::apply pretended to redo a pack");
         });
     }
 

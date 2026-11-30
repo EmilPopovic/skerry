@@ -248,6 +248,25 @@ fn level(listing: &Listing, at: &str) -> Vec<Row> {
     folders
 }
 
+/// What an archive made of `sources` is called, before its extension.
+///
+/// **One source names it**: a folder by its name, a file by its name less its
+/// last extension, so `report.pdf` packs to `report.zip` rather than to
+/// `report.pdf.zip`. Several are `Archive`, which is what the other desktops call
+/// it and what a person renames.
+pub(crate) fn pack_name(sources: &[std::path::PathBuf]) -> String {
+    let fallback = || sk_model::i18n::lookup("name.archive").to_owned();
+    let [only] = sources else { return fallback() };
+    let Some(name) = only.file_name().map(|it| it.to_string_lossy().into_owned()) else {
+        return fallback();
+    };
+    // A leading dot is part of the name, not an extension: `.bashrc` stays.
+    match name.rfind('.') {
+        Some(at) if at > 0 && !only.is_dir() => name[..at].to_owned(),
+        _ => name,
+    }
+}
+
 /// What the folder an archive unpacks into is called.
 ///
 /// **The name with its suffixes taken off, and both of them for a `.tar.gz`.**

@@ -20,6 +20,7 @@
 #![forbid(unsafe_code)]
 
 mod detect;
+mod pack;
 mod place;
 mod tar;
 mod zip;
@@ -82,6 +83,10 @@ fn main() {
     // question only the archive's first bytes can answer. What the confinement is
     // *for* is the other set: an unpack may write inside its destination and
     // nowhere else, and a listing may write nothing anywhere.
+    if request.ask.packs() {
+        packing(&request);
+        return;
+    }
     let writable: Vec<&Path> =
         if request.ask == Ask::Unpack { vec![&request.into] } else { Vec::new() };
     let role = if request.ask == Ask::Unpack { Role::Unpacking } else { Role::Listing };
@@ -98,10 +103,64 @@ fn main() {
             let unpacked = unpack(&request, &mut out);
             Record::Done(Box::new(unpacked)).write_to(&mut out)
         }
+        // Answered by `packing`, before this confinement was chosen.
+        Ask::PackZip | Ask::PackTarGz => Ok(()),
     };
     if wrote.is_err() {
         // The host closed the pipe: a panel that was closed, or a cancelled
         // unpack. Not a failure and not worth a line in anybody's log.
+        std::process::exit(0);
+    }
+}
+
+/// Packs what the request names into the archive it names — ADR 0047.
+///
+/// **Confined to reading the entries named and writing the one file**, which
+/// the host has already made: no `/` to read, because nothing is started, and no
+/// directory to write, because nothing is created.
+fn packing(request: &Request) {
+    let sources: Vec<std::path::PathBuf> =
+        request.only.iter().map(|name| request.into.join(name)).collect();
+    let readable: Vec<&Path> = sources.iter().map(std::path::PathBuf::as_path).collect();
+    let writable = [request.archive.as_path()];
+    let report = sandbox::confine(Role::Packing, &readable, &[], &writable);
+    eprintln!("skerry-archive: {}", report.line());
+
+    let mut out = std::io::stdout().lock();
+    let shape = if request.ask == Ask::PackZip { pack::Shape::Zip } else { pack::Shape::TarGz };
+    let done = match std::fs::OpenOptions::new().write(true).open(&request.archive) {
+        Err(_) => Unpacked {
+            refusal: Refusal::Unreadable,
+            note: request.archive.display().to_string(),
+            progress: Progress::default(),
+        },
+        Ok(file) => {
+            let mut said = Progress::default();
+            let mut tell = |now: Progress| {
+                if now.entries < said.entries + REPORT_EVERY.0
+                    && now.bytes < said.bytes + REPORT_EVERY.1
+                {
+                    return;
+                }
+                said = now;
+                let _ = Record::Went(now).write_to(&mut out);
+            };
+            match pack::pack(shape, file, &request.into, &request.only, &mut tell) {
+                Ok(packed) if packed.skipped > 0 => Unpacked {
+                    refusal: Refusal::Partial,
+                    note: format!("{} entries skipped", packed.skipped),
+                    progress: packed.written,
+                },
+                Ok(packed) => Unpacked {
+                    refusal: Refusal::None,
+                    note: String::new(),
+                    progress: packed.written,
+                },
+                Err((refusal, note)) => Unpacked { refusal, note, progress: said },
+            }
+        }
+    };
+    if Record::Done(Box::new(done)).write_to(&mut out).is_err() {
         std::process::exit(0);
     }
 }

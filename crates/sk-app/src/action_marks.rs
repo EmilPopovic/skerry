@@ -23,6 +23,7 @@ pub(crate) fn of_command(id: &str) -> Option<Mark> {
         "file.delete" | "trash.empty" => Mark::Delete,
         "file.duplicate" => Mark::Duplicate,
         "file.extract" => Mark::Extract,
+        "file.compress_zip" | "file.compress_targz" | "menu.compress" => Mark::Archive,
         "file.new_file" | "menu.templates" => Mark::NewFile,
         "file.new_folder" => Mark::NewFolder,
         "file.open_always" => Mark::OpenDefault,

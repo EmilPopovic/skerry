@@ -9,8 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-alpha.4] - 2026-11-30
+
 ### Added
 
+- Skerry can be the file chooser other applications open, through the desktop's
+  file chooser portal: turn on "Pick files for other applications" in Settings
+  (`Ctrl ,`). Browsers' Open and Save dialogs are then Skerry windows.
+- Compress a selection into a `.zip` or a `.tar.gz` beside it, from the row
+  menu's Compress, `Ctrl+Alt+X` or `Ctrl+Alt+Shift+X`. `Ctrl+Z` takes the archive
+  away again.
 - A "Decode files without Landlock" setting. `F2` now shows whether the helpers
   are sandboxed.
 
@@ -44,6 +52,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `skerry .` (or any relative path) opens that folder when a window is already
+  running, rather than one relative to where that window was started.
+- A browser's "Show in folder" lands on the file when it has to start Skerry,
+  and when Skerry is running but another file manager had the desktop's name
+  when it started. It used to open the last session instead.
+- A file dragged out of Skerry and dropped in another application on Wayland
+  no longer leaves Skerry still carrying it until `Escape`.
 - Markdown preview no longer holds the window on long or deeply nested
   documents.
 - A session file with a non-ASCII sort token no longer crashes startup.

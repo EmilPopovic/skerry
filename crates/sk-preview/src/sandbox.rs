@@ -127,6 +127,14 @@ impl Limits {
         cpu_seconds: 600,
         file_size: libc::RLIM_INFINITY,
     };
+
+    /// A pack: as an unpack, with an hour of CPU rather than ten minutes.
+    ///
+    /// **Deflate is the slow end of the pair**, and the CPU is spent on the
+    /// person's own files rather than on anything a stranger wrote: the ceiling
+    /// is there to end a child that has stopped making progress, and ten minutes
+    /// of deflate is a folder of photographs.
+    pub const PACK: Self = Self { cpu_seconds: 3600, ..Self::UNPACK };
 }
 
 /// Which helper is confining itself, which decides what it may do besides read.
@@ -142,6 +150,9 @@ pub enum Role {
     /// `skerry-archive` unpacking: starts a decompressor, writes its destination,
     /// and stamps what it wrote with the archive's dates.
     Unpacking,
+    /// `skerry-archive` packing: reads what it was named, writes the one archive
+    /// file the host made, and starts nothing — the compressor is in-process.
+    Packing,
 }
 
 impl Role {
@@ -152,6 +163,7 @@ impl Role {
             Self::Thumbnails => Limits::THUMBNAIL,
             Self::Pages | Self::Listing => Limits::PREVIEW,
             Self::Unpacking => Limits::UNPACK,
+            Self::Packing => Limits::PACK,
         }
     }
 
@@ -162,7 +174,7 @@ impl Role {
     /// what they start, so they may signal nothing but themselves.
     fn policy(self, landlock: Option<i32>) -> crate::seccomp::Policy {
         crate::seccomp::Policy {
-            spawns: self != Self::Thumbnails,
+            spawns: !matches!(self, Self::Thumbnails | Self::Packing),
             stamps: self == Self::Unpacking,
             reaps: matches!(self, Self::Listing | Self::Unpacking),
             truncation: landlock.is_none_or(|abi| abi < 3),

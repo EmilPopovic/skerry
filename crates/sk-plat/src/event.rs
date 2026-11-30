@@ -251,6 +251,14 @@ pub enum Event {
     },
     /// It left without dropping, or the source cancelled it.
     DragLeft,
+    /// A drag **out of** this window ended somewhere else.
+    ///
+    /// The release that ends one went to the surface under the pointer, which is
+    /// not ours, so without this the window learns of the end only when the
+    /// pointer comes back — and until then it is still carrying what it gave
+    /// away. Not sent for a drop onto this window, which arrives as
+    /// [`Event::Dropped`].
+    DragOutEnded,
     /// It was dropped. The payload is read with
     /// [`Window::take_drop`](crate::Window::take_drop), which hands back a
     /// descriptor rather than bytes for the same reason the clipboard does.

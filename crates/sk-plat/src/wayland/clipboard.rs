@@ -481,12 +481,22 @@ impl Dispatch<wl_data_source::WlDataSource, ()> for State {
                 // an original on a confirmation that may never come is how a
                 // drag loses somebody's files, so this crate never reports one.
                 state.drags.out = false;
+                state.end_a_drag_out();
+                // `wl_data_source.dnd_finished`: "the client may now destroy the
+                // source". After `dnd_drop_performed` it may not — the target
+                // reads the bytes after the drop — so only here.
+                if matches!(event, wl_data_source::Event::DndFinished) {
+                    state.drags.source = None;
+                    state.drags.carrying = None;
+                    source.destroy();
+                }
             }
             wl_data_source::Event::Cancelled => {
                 if state.drags.source.as_ref() == Some(source) {
                     state.drags.source = None;
                     state.drags.carrying = None;
                     state.drags.out = false;
+                    state.end_a_drag_out();
                     source.destroy();
                     return;
                 }

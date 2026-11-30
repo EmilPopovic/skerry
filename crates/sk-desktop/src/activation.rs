@@ -170,7 +170,7 @@ fn starts_a_skerry(program: &str) -> bool {
 /// activates, and a row asked whether it is ours would say *no* for the rest of
 /// the process's life. The file now at the un-suffixed path is the reinstalled
 /// program, which is the one to start.
-fn this_program() -> Option<PathBuf> {
+pub(crate) fn this_program() -> Option<PathBuf> {
     let link = std::env::current_exe().ok()?;
     Some(without_deleted(&link))
 }
@@ -187,7 +187,7 @@ fn without_deleted(link: &Path) -> PathBuf {
 ///
 /// Only the first word, because that is the executable and the rest is its
 /// arguments — `Exec=/usr/bin/nautilus --gapplication-service` names Nautilus.
-fn exec_of(text: &str) -> Option<String> {
+pub(crate) fn exec_of(text: &str) -> Option<String> {
     let mut group = String::new();
     for line in text.lines() {
         let line = line.trim();
@@ -215,7 +215,7 @@ fn exec_of(text: &str) -> Option<String> {
 /// space in it is never activated, and the same path in single quotes is. Single
 /// quotes are literal all the way to the closing one, which is why a path
 /// holding one has no spelling here at all.
-fn quoted(program: &Path) -> Result<String, Refused> {
+pub(crate) fn quoted(program: &Path) -> Result<String, Refused> {
     let text = program.to_str().ok_or(Refused::Unnameable)?;
     if text.contains('\'') || text.contains('\n') {
         return Err(Refused::Unnameable);

@@ -147,6 +147,14 @@ pub struct Bus {
     discard: usize,
     /// The well-known names this connection owns, in the order they were taken.
     names: Vec<String>,
+    /// Calls to us that arrived while a call of ours waited for its answer.
+    ///
+    /// **Kept, not dropped**, because the first call a D-Bus activation exists
+    /// to deliver arrives exactly then: the bus hands it over the moment the
+    /// name is ours, and the start-up's next question — the portal's colour
+    /// scheme — was reading past it. A browser's *Show in folder* that started
+    /// this program opened the last session instead of the download.
+    waiting: std::collections::VecDeque<Message>,
 }
 
 impl Bus {
@@ -186,6 +194,7 @@ impl Bus {
             held: Vec::new(),
             discard: 0,
             names: Vec::new(),
+            waiting: std::collections::VecDeque::new(),
         };
         bus.authenticate()?;
         let hello = bus.call(Message::call(BUS.0, BUS.1, BUS.2, "Hello", Vec::new()))?;
@@ -209,6 +218,23 @@ impl Bus {
     pub fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
         use std::os::fd::AsFd as _;
         self.socket.as_fd()
+    }
+
+    /// Waits until the socket or `other` can be read. Which of the two, or
+    /// `None` when the wait itself failed.
+    ///
+    /// **For a connection that answers calls later than it reads them** — the
+    /// file chooser portal, whose reply waits on a window — where `other` is how
+    /// the answer arrives. Bytes already read are not seen by a wait: call
+    /// [`Bus::received`] before it.
+    #[must_use]
+    pub fn wait_beside(&self, other: std::os::fd::BorrowedFd<'_>) -> Option<(bool, bool)> {
+        use rustix::event::{PollFd, PollFlags};
+        let socket = self.as_fd();
+        let mut fds = [PollFd::new(&socket, PollFlags::IN), PollFd::new(&other, PollFlags::IN)];
+        rustix::event::poll(&mut fds, None).ok()?;
+        let ready = |fd: &PollFd<'_>| !fd.revents().is_empty();
+        Some((ready(&fds[0]), ready(&fds[1])))
     }
 
     /// `EXTERNAL`, which is the uid in hexadecimal and nothing else.
@@ -270,12 +296,15 @@ impl Bus {
     pub fn call_for(&mut self, message: Message) -> Result<Message, String> {
         let serial = self.send(message)?;
         loop {
-            let answer = self.receive().ok_or_else(|| "the bus stopped answering".to_owned())?;
+            // From the wire and never from `waiting`, which holds nothing this
+            // call is waiting for and would hand the same call back forever.
+            let answer = self.wire().ok_or_else(|| "the bus stopped answering".to_owned())?;
             if answer.answers != Some(serial) {
-                // Something else arriving between the call and its answer: a
-                // signal, or a call to us on a connection that also serves. The
-                // serving thread reads its own; this one is a call's own
-                // connection and has nobody to hand it to.
+                // A call to us waits for whoever serves this connection; a
+                // signal, or a stale reply, is owed nothing.
+                if answer.kind == Kind::Call {
+                    self.waiting.push_back(answer);
+                }
                 continue;
             }
             if answer.kind == Kind::Error {
@@ -310,6 +339,49 @@ impl Bus {
     /// call is told so by name, and a reply that cannot be read arrives as the
     /// error it amounts to — see [`Bus::account_for`].
     pub fn receive(&mut self) -> Option<Message> {
+        if let Some(message) = self.waiting.pop_front() {
+            return Some(message);
+        }
+        self.wire()
+    }
+
+    /// As [`Bus::receive`], giving up after `wait` with nothing.
+    ///
+    /// **For a process that is only passing through** — one the bus started to
+    /// deliver a call and that exits once it has — where a caller that never
+    /// sends would otherwise keep it alive for good.
+    pub fn receive_within(&mut self, wait: std::time::Duration) -> Option<Message> {
+        if let Some(message) = self.waiting.pop_front() {
+            return Some(message);
+        }
+        if self
+            .socket
+            .set_read_timeout(Some(wait.max(std::time::Duration::from_millis(1))))
+            .is_err()
+        {
+            return None;
+        }
+        let deadline = std::time::Instant::now() + wait;
+        let mut found = None;
+        while std::time::Instant::now() < deadline {
+            match self.buffered() {
+                Ok(Some(message)) => {
+                    found = Some(message);
+                    break;
+                }
+                Ok(None) => {}
+                Err(OutOfStep) => break,
+            }
+            if self.fill().is_none() {
+                break;
+            }
+        }
+        let _ = self.socket.set_read_timeout(None);
+        found
+    }
+
+    /// The next whole message off the socket, past anything already waiting.
+    fn wire(&mut self) -> Option<Message> {
         loop {
             if let Some(message) = self.buffered().ok()? {
                 return Some(message);
@@ -331,6 +403,9 @@ impl Bus {
     /// whole is held: a read lands where the kernel had bytes, so a call can
     /// arrive in the same read as the reply before it.
     pub fn receive_ready(&mut self) -> Option<Vec<Message>> {
+        if !self.waiting.is_empty() {
+            return self.received();
+        }
         let held = self.held.len();
         let messages = self.received()?;
         if self.held.len() < held {
@@ -346,7 +421,7 @@ impl Bus {
     /// off the socket: the registry's first question can arrive in the read that
     /// brought the answer to `Embed`, and then nothing more arrives to wake it.
     pub fn received(&mut self) -> Option<Vec<Message>> {
-        let mut messages = Vec::new();
+        let mut messages: Vec<Message> = self.waiting.drain(..).collect();
         while let Some(message) = self.buffered().ok()? {
             messages.push(message);
         }
@@ -669,7 +744,15 @@ impl Bus {
     /// no authentication and no `Hello` — for a test that plays the peer.
     pub(crate) const fn over(socket: UnixStream) -> Self {
         let unique = String::new();
-        Self { socket, serial: 0, unique, held: Vec::new(), discard: 0, names: Vec::new() }
+        Self {
+            socket,
+            serial: 0,
+            unique,
+            held: Vec::new(),
+            discard: 0,
+            names: Vec::new(),
+            waiting: std::collections::VecDeque::new(),
+        }
     }
 }
 
@@ -930,6 +1013,7 @@ mod tests {
             held: Vec::new(),
             discard: 0,
             names: Vec::new(),
+            waiting: std::collections::VecDeque::new(),
         };
         (bus, theirs)
     }
@@ -1048,6 +1132,43 @@ mod tests {
         let held = bus.receive_ready().expect("the connection is open");
         assert!(at.elapsed() < Duration::from_secs(1), "it read before answering what it held");
         assert_eq!(held.iter().map(|it| it.serial).collect::<Vec<_>>(), [7]);
+    }
+
+    /// An empty reply to our call `serial`, from the peer.
+    fn reply_to(serial: u32) -> Message {
+        Message {
+            kind: Kind::Reply,
+            serial: 0,
+            answers: Some(serial),
+            peer: Some(":1.9".to_owned()),
+            path: None,
+            interface: None,
+            member: None,
+            error: None,
+            body: Vec::new(),
+        }
+    }
+
+    /// **A call that arrives while one of ours waits is kept for the server.**
+    ///
+    /// The defect: a D-Bus activation delivers its `ShowItems` the moment the
+    /// name is taken, start-up then asked the portal a question, and the wait
+    /// for that answer read the `ShowItems` and threw it away.
+    #[test]
+    fn a_call_that_arrives_before_our_answer_is_kept() {
+        let (mut bus, mut peer) = pair();
+        let reply = reply_to(1);
+        let call = delivered(show_folders(vec![Value::Str("file:///tmp".to_owned())]), 7);
+        peer.write_all(&[call, delivered(reply, 6)].concat()).unwrap();
+        assert!(bus.call_for(show_folders(Vec::new())).is_ok(), "the reply");
+
+        // A second call of ours while the first one is still parked: it must
+        // not read the parked one back, which is a loop with no read in it.
+        peer.write_all(&delivered(reply_to(2), 8)).unwrap();
+        assert!(bus.call_for(show_folders(Vec::new())).is_ok(), "the second reply");
+
+        let kept = bus.receive().expect("the call that arrived first");
+        assert_eq!((kept.serial, kept.text()), (7, Some("file:///tmp")));
     }
 
     /// A sender that asked for no reply gets none, even a refusal.

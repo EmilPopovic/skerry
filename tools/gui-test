@@ -840,14 +840,25 @@ class PrivateBus:
         streams: dict = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
         if output is not None and self.err is not None:
             streams = {"stdout": output.open("w"), "stderr": self.err.open("w")}
+        # **Only this scenario's services are activatable.** `--session` reads
+        # the machine's service directories too, and the window's start-up asks
+        # the settings portal a question — which on that bus starts the whole
+        # portal stack, and inside a nested compositor that stack took longer
+        # than the window is given to draw. A bus with no portal on it answers
+        # `ServiceUnknown` at once, which is the bare-session case the window
+        # already handles.
+        config = work / "bus.conf"
+        services = (environment or {}).get("XDG_DATA_HOME")
+        where = f"<servicedir>{services}/dbus-1/services</servicedir>" if services else ""
+        config.write_text(
+            '<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"'
+            ' "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">\n'
+            f"<busconfig><type>session</type><listen>unix:path={self.socket}</listen>{where}"
+            '<policy context="default"><allow send_destination="*" eavesdrop="true"/>'
+            '<allow eavesdrop="true"/><allow own="*"/></policy></busconfig>\n'
+        )
         self.process = subprocess.Popen(
-            [
-                "dbus-daemon",
-                "--session",
-                "--nofork",
-                "--nopidfile",
-                f"--address=unix:path={self.socket}",
-            ],
+            ["dbus-daemon", f"--config-file={config}", "--nofork", "--nopidfile"],
             env=environment,
             **streams,
         )
@@ -3750,6 +3761,62 @@ def extracting_an_archive_is_one_folder_and_one_undo(run: Run, fixture: Path) ->
         raise Failure("redo unpacked it a second time, beside the first")
 
 
+@scenario("compressing-a-selection-is-one-archive-and-one-undo", fresh=True)
+def compressing_a_selection(run: Run, fixture: Path) -> None:
+    """**Compress, undo, redo** — ADR 0047, over the same sandboxed child.
+
+    Two rows into one zip named `Archive.zip`, and one folder into a `.tar.gz`
+    named after it, each of them one entry on the undo stack; `Ctrl+Z` takes the
+    archive away and leaves what went in, and the redo makes it again under the
+    same name rather than beside it. What is inside is checked by Python's own
+    readers, which are somebody else's.
+    """
+    import tarfile
+    import zipfile
+
+    run.drive("sleep 500\ntext file-1.txt\nsleep 300\nkey shift+down\nsleep 300\nkey f12\nsleep 200\n")
+    chosen = until(run, selected="2")
+    first = chosen["cursor"]
+    run.drive("key ctrl+alt+x\nsleep 1200\nkey f12\nsleep 300\n")
+    holds(run, lambda it: it.get("undo") == "true", "a pack on the undo stack")
+    made = fixture / "Archive.zip"
+    if not made.is_file():
+        raise Failure(f"no {made.name} beside the selection")
+    with zipfile.ZipFile(made) as zipped:
+        names = sorted(zipped.namelist())
+        if zipped.testzip() is not None:
+            raise Failure("the zip's CRCs do not match its bytes")
+        if zipped.read("file-1.txt") != (fixture / "file-1.txt").read_bytes():
+            raise Failure("file-1.txt came out different from how it went in")
+    if len(names) != 2 or "file-1.txt" not in names:
+        raise Failure(f"the zip holds {names}, the selection was file-1.txt and the next row")
+
+    run.drive("key ctrl+z\nsleep 1200\nkey f12\nsleep 300\n")
+    holds(run, lambda it: it.get("redo") == "true", "something to redo")
+    if made.exists():
+        raise Failure("undo left the archive behind")
+    if not (fixture / first).exists():
+        raise Failure("undo took what went in as well")
+    run.drive("key ctrl+shift+z\nsleep 1500\nkey f12\nsleep 300\n")
+    holds(run, lambda it: it.get("undo") == "true", "the pack back on the stack")
+    if not made.is_file() or (fixture / "Archive 2.zip").exists():
+        raise Failure("redo did not make the same archive again")
+
+    # A folder, as a gzipped tar named after it.
+    run.drive("key escape\nsleep 200\ntext alpha\nsleep 400\n")
+    until(run, cursor="alpha")
+    run.drive("key ctrl+alt+shift+x\nsleep 1500\nkey f12\nsleep 300\n")
+    tarred = fixture / "alpha.tar.gz"
+    deadline = time.time() + WAITING
+    while time.time() < deadline and not tarred.is_file():
+        time.sleep(0.1)
+    holds(run, lambda it: it.get("busy", "false") != "true" and tarred.is_file(), "the tar")
+    with tarfile.open(tarred) as tar:
+        inside = sorted(tar.getnames())
+    if "alpha" not in inside or "alpha/inner.txt" not in inside:
+        raise Failure(f"the tar holds {inside}")
+
+
 @scenario("an-archive-answers-a-pointer", fresh=True)
 def an_archive_answers_a_pointer(run: Run, fixture: Path) -> None:
     """**Rule 5's other half for an archive**: extract from the menu, and walk the
@@ -5676,6 +5743,14 @@ def a_drag_out_lands(run: Run, fixture: Path) -> None:
         said = peer.wait_for("dropped")
         if "file-1.txt" not in said:
             raise Failure(f"the peer received {said!r}")
+
+        # **And the drag is over here too.** The release went to the peer, so
+        # this window never saw the button come up — and it kept carrying the
+        # files until somebody pressed `Escape`. Asked with the pointer back over
+        # the window, which is where a person sees the card that should be gone.
+        peer.yield_focus(run)
+        run.drive(f"move {from_point[0]:.1f} {from_point[1]:.1f}\nsleep 400\nkey f12\nsleep 200\n")
+        until(run, dragging="false", drag_out="false", drag_in="false")
     finally:
         peer.close()
 
@@ -10407,6 +10482,23 @@ def one_instance(run: Run, fixture: Path) -> None:
         raise Failure(f"handing over took {elapsed:.1f}s")
     until(run, path=str(inner))
 
+    # **`skerry .` from a shell somewhere else.** The running window has its own
+    # working directory, so a `.` handed over as `.` opened wherever the first
+    # window had been started from.
+    elsewhere = fixture / "beta"
+    done = subprocess.run(
+        [str(SKERRY), "."],
+        cwd=elsewhere,
+        env=run.environment,
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    if done.returncode != 0:
+        raise Failure(f"`skerry .` exited {done.returncode}: {done.stderr[:300]}")
+    until(run, path=str(elsewhere))
+
 
 @scenario("a-second-skerry-naming-nothing-opens-a-window", fresh=True, bus=True)
 def another_window(run: Run, fixture: Path) -> None:
@@ -10606,6 +10698,236 @@ def activation_file(run: Run, fixture: Path) -> None:
         for pid in started_by_the_bus(place["XDG_STATE_HOME"]):
             with contextlib.suppress(OSError):
                 os.kill(pid, signal.SIGKILL)
+        bus.stop()
+
+
+@scenario("the-desktop-starts-skerry-beside-a-window-without-the-name", fresh=True)
+def activation_beside_a_window(run: Run, fixture: Path) -> None:
+    """**`ShowItems` while a window runs that never got `FileManager1`.**
+
+    The name was somebody else's when the window started — Nautilus, on a desktop
+    that had run it — and has since come free. The bus then has nobody to give a
+    browser's *Show in folder* to and starts this program from its `.service`
+    file, which finds its own name taken. That process used to treat itself as a
+    launch naming nothing and open a second window on the saved session, and the
+    call went unanswered. What it does now is pass the call to the window that is
+    running and exit, so the file is shown in the window a person already has.
+
+    The other holder is `gdbus`'s own name-owning half through `Gio`, because
+    nothing in this program takes `FileManager1` from anybody.
+    """
+    if not shutil.which("dbus-daemon"):
+        raise Skipped("no dbus-daemon on this machine")
+    if not shutil.which("gdbus"):
+        raise Skipped("no gdbus to call the desktop's own method with")
+    target = fixture / "alpha" / "inner.txt"
+    if not target.is_file():
+        raise Failure(f"the fixture has no {target}")
+    run.close()
+
+    home = run.log.parent / "beside"
+    home.mkdir(parents=True, exist_ok=True)
+    place = {
+        "XDG_CONFIG_HOME": str(home / "config"),
+        "XDG_STATE_HOME": str(home / "state"),
+        "XDG_DATA_HOME": str(home / "data"),
+    }
+    service = Path(place["XDG_DATA_HOME"], "dbus-1/services/org.freedesktop.FileManager1.service")
+    service.parent.mkdir(parents=True, exist_ok=True)
+    service.write_text(
+        f"[D-BUS Service]\nName=org.freedesktop.FileManager1\nExec='{SKERRY.resolve()}'\n"
+    )
+    bus = PrivateBus(home, environment=with_server(place), output=home / "activated.log")
+    speaking = {**place, "DBUS_SESSION_BUS_ADDRESS": bus.address}
+    holder = subprocess.Popen(
+        [
+            sys.executable, "-c",
+            "import gi; gi.require_version('Gio', '2.0');"
+            "from gi.repository import Gio, GLib;"
+            "Gio.bus_own_name(Gio.BusType.SESSION, 'org.freedesktop.FileManager1',"
+            " Gio.BusNameOwnerFlags.NONE, None, lambda *a: print('held', flush=True), None);"
+            "GLib.MainLoop().run()",
+        ],
+        env=with_server(speaking),
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        if holder.stdout is None or holder.stdout.readline().strip() != "held":
+            raise Failure("the other holder never took org.freedesktop.FileManager1")
+        own = Run(run.display, run.log.parent, fixture, [], run.instance, speaking)
+        try:
+            listed(own)
+            holder.terminate()
+            holder.wait(timeout=PATIENCE)
+            done = subprocess.run(
+                [
+                    "gdbus", "call", "--session", "--timeout", "20",
+                    "--dest", "org.freedesktop.FileManager1",
+                    "--object-path", "/org/freedesktop/FileManager1",
+                    "--method", "org.freedesktop.FileManager1.ShowItems",
+                    f"['file://{target}']", "''",
+                ],
+                env=with_server(speaking),
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            if done.returncode != 0:
+                raise Failure(f"ShowItems went unanswered: {(done.stderr + done.stdout)[:300]}")
+            until(own, path=str(target.parent), cursor=target.name)
+            # **And the process the bus started is gone**, rather than a second
+            # window on the saved session.
+            def started() -> list[int]:
+                found = started_by_the_bus(place["XDG_DATA_HOME"])
+                return [pid for pid in found if pid != own.process.pid]
+
+            deadline = time.time() + WAITING
+            while time.time() < deadline and started():
+                time.sleep(0.1)
+            if started():
+                errors = (home / "activated.log.err").read_text()
+                raise Failure(f"the process the bus started is still running: {errors[-300:]}")
+        finally:
+            own.close()
+    finally:
+        if holder.poll() is None:
+            holder.kill()
+        for pid in started_by_the_bus(place["XDG_DATA_HOME"]):
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+        bus.stop()
+
+
+def answered_by(process: subprocess.Popen, log: Path) -> tuple[int, list[str]]:
+    """Waits for a chooser to exit, and returns its status and the URIs it printed."""
+    try:
+        status = process.wait(timeout=WAITING)
+    except subprocess.TimeoutExpired:
+        raise Failure("the chooser did not close") from None
+    uris = [line for line in log.read_text().splitlines() if line.startswith("file://")]
+    return status, uris
+
+
+@scenario("a-chooser-saves-under-the-name-typed", fresh=True)
+def a_chooser_saves(run: Run, fixture: Path) -> None:
+    """`skerry --choose-save`: the window another application's Save asks for.
+
+    ADR 0048. The name starts as the caller's with its stem selected, typing
+    replaces the stem, `Enter` ends it and the answer is one URI on `stdout`. A
+    name already in the folder is asked about once, and a second `Enter` means
+    it — answered from the listing, never from the disk.
+    """
+    run.close()
+    chooser = Run(run.display, run.log.parent, fixture, ["--choose-save", "draft.txt"], run.instance)
+    try:
+        listed(chooser)
+        chooser.drive("text notes\nsleep 300\nkey enter\nsleep 300\n", answering=False)
+        status, uris = answered_by(chooser.process, chooser.log)
+        if status != 0 or uris != [f"file://{fixture}/notes.txt"]:
+            raise Failure(f"the save answered {status} {uris}")
+    finally:
+        chooser.close()
+
+    again = Run(run.display, run.log.parent, fixture, ["--choose-save", "file-1.txt"], run.instance)
+    try:
+        listed(again)
+        again.drive("key enter\nsleep 400\nkey f12\nsleep 200\n")
+        if again.process.poll() is not None:
+            raise Failure("a save over a name already there did not ask first")
+        again.drive("key enter\nsleep 300\n", answering=False)
+        status, uris = answered_by(again.process, again.log)
+        if status != 0 or uris != [f"file://{fixture}/file-1.txt"]:
+            raise Failure(f"the replacement answered {status} {uris}")
+    finally:
+        again.close()
+
+    # And `Escape` is Cancel, which is a status and no answer at all.
+    cancelled = Run(run.display, run.log.parent, fixture, ["--choose-open"], run.instance)
+    try:
+        listed(cancelled)
+        cancelled.drive("key escape\nsleep 300\n", answering=False)
+        status, uris = answered_by(cancelled.process, cancelled.log)
+        if status != 1 or uris:
+            raise Failure(f"Escape answered {status} {uris}")
+    finally:
+        cancelled.close()
+
+
+def a_chooser_opens(flag: str) -> None:
+    """Waits for a `skerry` started with `flag` to have drawn, and to have the
+    keyboard: the portal started it, so there is no `Run` to ask."""
+    deadline = time.time() + PATIENCE
+    while time.time() < deadline:
+        for entry in Path("/proc").iterdir():
+            with contextlib.suppress(OSError):
+                if entry.name.isdigit() and flag.encode() in entry.joinpath("cmdline").read_bytes():
+                    # The first frame, and a compositor's focus on a new window,
+                    # are both a moment after the process exists.
+                    time.sleep(2.0)
+                    return
+        time.sleep(0.1)
+    raise Failure(f"no chooser was started with {flag}")
+
+
+@scenario("the-file-chooser-portal-is-answered-by-a-window", fresh=True)
+def the_file_chooser_portal(run: Run, fixture: Path) -> None:
+    """**The portal's own call**, made by `gdbus` as `xdg-desktop-portal` makes it.
+
+    `skerry --portal` takes `org.freedesktop.impl.portal.desktop.skerry`;
+    `OpenFile` starts a chooser window over the folder the call names, a person
+    picks a file in it, and the reply is the portal's `(u a{sv})` with the file's
+    URI under `uris`. Then `SaveFile`, cancelled, whose answer is `1` and no URI.
+    """
+    if not shutil.which("dbus-daemon") or not shutil.which("gdbus"):
+        raise Skipped("no dbus-daemon or gdbus to make the portal's call with")
+    run.close()
+    home = run.log.parent / "portal"
+    home.mkdir(parents=True, exist_ok=True)
+    bus = PrivateBus(home)
+    speaking = {"DBUS_SESSION_BUS_ADDRESS": bus.address}
+    portal = subprocess.Popen(
+        [str(SKERRY), "--portal"],
+        env=with_server(speaking),
+        stdout=(home / "portal.log").open("w"),
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+
+    def call(method: str, options: str) -> subprocess.Popen:
+        return subprocess.Popen(
+            [
+                "gdbus", "call", "--session", "--timeout", "60",
+                "--dest", "org.freedesktop.impl.portal.desktop.skerry",
+                "--object-path", "/org/freedesktop/portal/desktop",
+                "--method", f"org.freedesktop.impl.portal.FileChooser.{method}",
+                "/org/freedesktop/portal/desktop/request/1_1/t", "test.app", "", "Pick one", options,
+            ],
+            env=with_server(speaking),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+
+    try:
+        folder = "".join(f"{byte}, " for byte in str(fixture).encode()) + "0"
+        asked = call("OpenFile", f"{{'current_folder': <[byte {folder}]>}}")
+        a_chooser_opens("--choose-open")
+        send("text file-1.txt\nsleep 400\nkey enter\nsleep 300\n")
+        out, _ = asked.communicate(timeout=WAITING)
+        if not out.startswith("(uint32 0,") or f"file://{fixture}/file-1.txt" not in out:
+            raise Failure(f"OpenFile answered {out!r}")
+
+        saving = call("SaveFile", "{'current_name': <'draft.txt'>}")
+        a_chooser_opens("--choose-save")
+        send("key escape\nsleep 300\n")
+        out, _ = saving.communicate(timeout=WAITING)
+        if not out.startswith("(uint32 1,"):
+            raise Failure(f"a cancelled SaveFile answered {out!r}")
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(os.getpgid(portal.pid), signal.SIGTERM)
         bus.stop()
 
 
