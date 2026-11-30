@@ -668,6 +668,31 @@ fn edit(registry: &mut Registry<App>) {
             },
             run: App::extract_selection,
         },
+        // **Two commands rather than one that asks**, because the question has
+        // two answers and a person who has chosen one has nothing left to say —
+        // and the menu's Compress row opens onto both, so a pointer sees them
+        // side by side. `x` beside Extract's, with `Alt` for making rather than
+        // taking apart. ADR 0047.
+        CommandSpec {
+            id: "file.compress_zip",
+            name: "action.compress_zip",
+            group: Group::File,
+            keys: &["ctrl+alt+x"],
+            enabled: |app: &App| {
+                app.panes.focused().focused().is_some() && !app.busy() && !app.trash_context()
+            },
+            run: |app: &mut App| app.compress_selection(true),
+        },
+        CommandSpec {
+            id: "file.compress_targz",
+            name: "action.compress_targz",
+            group: Group::File,
+            keys: &["ctrl+alt+shift+x"],
+            enabled: |app: &App| {
+                app.panes.focused().focused().is_some() && !app.busy() && !app.trash_context()
+            },
+            run: |app: &mut App| app.compress_selection(false),
+        },
         CommandSpec {
             id: "file.trash",
             name: "action.trash",

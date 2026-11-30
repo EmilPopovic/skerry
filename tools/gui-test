@@ -3761,6 +3761,62 @@ def extracting_an_archive_is_one_folder_and_one_undo(run: Run, fixture: Path) ->
         raise Failure("redo unpacked it a second time, beside the first")
 
 
+@scenario("compressing-a-selection-is-one-archive-and-one-undo", fresh=True)
+def compressing_a_selection(run: Run, fixture: Path) -> None:
+    """**Compress, undo, redo** — ADR 0047, over the same sandboxed child.
+
+    Two rows into one zip named `Archive.zip`, and one folder into a `.tar.gz`
+    named after it, each of them one entry on the undo stack; `Ctrl+Z` takes the
+    archive away and leaves what went in, and the redo makes it again under the
+    same name rather than beside it. What is inside is checked by Python's own
+    readers, which are somebody else's.
+    """
+    import tarfile
+    import zipfile
+
+    run.drive("sleep 500\ntext file-1.txt\nsleep 300\nkey shift+down\nsleep 300\nkey f12\nsleep 200\n")
+    chosen = until(run, selected="2")
+    first = chosen["cursor"]
+    run.drive("key ctrl+alt+x\nsleep 1200\nkey f12\nsleep 300\n")
+    holds(run, lambda it: it.get("undo") == "true", "a pack on the undo stack")
+    made = fixture / "Archive.zip"
+    if not made.is_file():
+        raise Failure(f"no {made.name} beside the selection")
+    with zipfile.ZipFile(made) as zipped:
+        names = sorted(zipped.namelist())
+        if zipped.testzip() is not None:
+            raise Failure("the zip's CRCs do not match its bytes")
+        if zipped.read("file-1.txt") != (fixture / "file-1.txt").read_bytes():
+            raise Failure("file-1.txt came out different from how it went in")
+    if len(names) != 2 or "file-1.txt" not in names:
+        raise Failure(f"the zip holds {names}, the selection was file-1.txt and the next row")
+
+    run.drive("key ctrl+z\nsleep 1200\nkey f12\nsleep 300\n")
+    holds(run, lambda it: it.get("redo") == "true", "something to redo")
+    if made.exists():
+        raise Failure("undo left the archive behind")
+    if not (fixture / first).exists():
+        raise Failure("undo took what went in as well")
+    run.drive("key ctrl+shift+z\nsleep 1500\nkey f12\nsleep 300\n")
+    holds(run, lambda it: it.get("undo") == "true", "the pack back on the stack")
+    if not made.is_file() or (fixture / "Archive 2.zip").exists():
+        raise Failure("redo did not make the same archive again")
+
+    # A folder, as a gzipped tar named after it.
+    run.drive("key escape\nsleep 200\ntext alpha\nsleep 400\n")
+    until(run, cursor="alpha")
+    run.drive("key ctrl+alt+shift+x\nsleep 1500\nkey f12\nsleep 300\n")
+    tarred = fixture / "alpha.tar.gz"
+    deadline = time.time() + WAITING
+    while time.time() < deadline and not tarred.is_file():
+        time.sleep(0.1)
+    holds(run, lambda it: it.get("busy", "false") != "true" and tarred.is_file(), "the tar")
+    with tarfile.open(tarred) as tar:
+        inside = sorted(tar.getnames())
+    if "alpha" not in inside or "alpha/inner.txt" not in inside:
+        raise Failure(f"the tar holds {inside}")
+
+
 @scenario("an-archive-answers-a-pointer", fresh=True)
 def an_archive_answers_a_pointer(run: Run, fixture: Path) -> None:
     """**Rule 5's other half for an archive**: extract from the menu, and walk the

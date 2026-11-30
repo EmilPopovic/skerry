@@ -54,6 +54,7 @@ Format: Context · Decision · Consequences · Revisit trigger · Status.
 | [0044](0044-a-launch-that-names-nothing-is-a-new-window.md) | A launch that names nothing is a new window | Accepted — supersedes one sentence of 0038 |
 | [0045](0045-bundled-symbols-use-the-glyph-mask-cache.md) | Bundled symbols use the glyph mask cache | Accepted — supersedes built-in drawing and the fresh-install default in 0042 |
 | [0046](0046-a-helper-that-cannot-be-confined-refuses-and-a-confined-one-reaches-nothing-but-its-files.md) | A helper that cannot be confined refuses, and a confined one reaches nothing but its files | Accepted — supersedes 0006's Landlock fallback and one sentence of 0034 |
+| [0047](0047-an-archive-is-packed-by-the-same-child-writing-one-file.md) | An archive is packed by the same child, writing one file | Accepted |
 
 ## Triggers that have been answered
 

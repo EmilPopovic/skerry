@@ -79,6 +79,10 @@ pub enum Ask {
     List = 1,
     /// Write it into a directory, reporting as it goes.
     Unpack = 2,
+    /// Make it, as a zip, out of entries in one directory — ADR 0047.
+    PackZip = 3,
+    /// Make it, as a gzipped tar, out of entries in one directory — ADR 0047.
+    PackTarGz = 4,
 }
 
 impl Ask {
@@ -88,8 +92,16 @@ impl Ask {
         match word {
             1 => Some(Self::List),
             2 => Some(Self::Unpack),
+            3 => Some(Self::PackZip),
+            4 => Some(Self::PackTarGz),
             _ => None,
         }
+    }
+
+    /// Whether this ask writes an archive rather than reading one.
+    #[must_use]
+    pub const fn packs(self) -> bool {
+        matches!(self, Self::PackZip | Self::PackTarGz)
     }
 }
 
@@ -331,13 +343,16 @@ impl Refusal {
 /// One question for a child.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Request {
-    /// Which of the two.
+    /// Which of the four.
     pub ask: Ask,
-    /// The archive.
+    /// The archive: the one read, or for a pack the one written, which the host
+    /// has already made empty.
     pub archive: PathBuf,
-    /// Where an unpack writes. Empty for a listing.
+    /// Where an unpack writes, and the directory a pack's entries are in. Empty
+    /// for a listing.
     pub into: PathBuf,
-    /// Which entries to unpack, or empty for all of them.
+    /// Which entries to unpack, or empty for all of them; for a pack, the names
+    /// in `into` that go into the archive, each with everything under it.
     pub only: Vec<String>,
 }
 
@@ -729,6 +744,47 @@ pub fn unpack(
         archive: archive.to_path_buf(),
         into: into.to_path_buf(),
         only: only.to_vec(),
+    };
+    unpacked(child, &request, cancel, watch, STALL)
+}
+
+/// Packs `names`, each an entry of `from` with everything under it, into
+/// `archive`, reporting as it goes.
+///
+/// **`archive` exists and is empty**, made by the caller under a free name,
+/// because the child may write that one file and create nothing — [ADR
+/// 0047](../../../docs/adr/0047-an-archive-is-packed-by-the-same-child-writing-one-file.md).
+/// What comes back is the same record an unpack ends with: how far it got, and
+/// why it stopped where it did not finish.
+///
+/// **Runs on a job**, and `watch` is the pause latch's checkpoint exactly as in
+/// [`unpack`].
+#[must_use]
+pub fn pack(
+    archive: &Path,
+    zip: bool,
+    from: &Path,
+    names: &[String],
+    cancel: &sk_util::Cancel,
+    watch: &mut dyn FnMut(Progress),
+) -> Unpacked {
+    let unstarted = |refusal, note: &str| Unpacked {
+        refusal,
+        note: note.to_owned(),
+        progress: Progress::default(),
+    };
+    let child = match spawn() {
+        Ok(child) => child,
+        Err(crate::host::Unstarted::Unconfined) => return unstarted(Refusal::Unconfined, ""),
+        Err(crate::host::Unstarted::Missing) => {
+            return unstarted(Refusal::Interrupted, "skerry-archive");
+        }
+    };
+    let request = Request {
+        ask: if zip { Ask::PackZip } else { Ask::PackTarGz },
+        archive: archive.to_path_buf(),
+        into: from.to_path_buf(),
+        only: names.to_vec(),
     };
     unpacked(child, &request, cancel, watch, STALL)
 }

@@ -9122,6 +9122,17 @@ scope_aim={scope_aim:?}",
         self.said_it_is_busy(took);
     }
 
+    /// Packs the selection into one new archive beside it: a zip, or a gzipped
+    /// tar — ADR 0047.
+    pub(crate) fn compress_selection(&mut self, zip: bool) {
+        let paths = self.selected_paths();
+        if paths.is_empty() {
+            return;
+        }
+        let took = self.edits.pack_all(paths, zip, &self.jobs);
+        self.said_it_is_busy(took);
+    }
+
     /// The archive being looked at and the entry its cursor is on, if both.
     fn entry_being_looked_at(&self) -> Option<(std::path::PathBuf, String)> {
         let look = self.quick_look.as_ref()?;

@@ -317,6 +317,18 @@ enum Queued {
         /// Which entries to take, or empty for the whole archive.
         only: Vec<String>,
     },
+    /// Pack these, all in one folder, into one new archive beside them — [ADR
+    /// 0047](../../../docs/adr/0047-an-archive-is-packed-by-the-same-child-writing-one-file.md).
+    ///
+    /// **One item on the queue for the whole selection**, because the whole
+    /// selection is one archive: the queue holds the first source, which is
+    /// what the line names, and this holds them all.
+    Pack {
+        /// What goes in.
+        sources: Vec<PathBuf>,
+        /// A zip, or else a gzipped tar.
+        zip: bool,
+    },
 }
 
 impl Queued {
@@ -331,6 +343,7 @@ impl Queued {
             Self::Copy { .. } => "verb.copying",
             Self::Move { .. } => "verb.moving",
             Self::Unpack { .. } => "verb.extracting",
+            Self::Pack { .. } => "verb.compressing",
         }
     }
 }
@@ -438,6 +451,141 @@ fn unpack_owned(
             stranded: false,
         },
     }
+}
+
+/// Packs `sources` into a new archive beside them, under a free name.
+///
+/// **Runs on a job.** The file is made here, empty and exclusively, before the
+/// child starts — it may write that one file and create nothing — and is
+/// removed again where the child did not finish it: half an archive is not
+/// something anybody can use, so unlike a stopped unpack there is nothing to keep.
+fn pack_beside(
+    trash: &Trash,
+    sources: &[PathBuf],
+    zip: bool,
+    cancel: &Cancel,
+    watch: &mut dyn FnMut(sk_fs::copy::Progress),
+) -> Result<Change, Problem> {
+    use sk_preview::archive::Refusal;
+    let Some(parent) = sources.first().and_then(|it| it.parent()) else {
+        return Err(Problem::new(sk_model::ProblemKind::BadName, "", "nothing to pack"));
+    };
+    let mut names = Vec::with_capacity(sources.len());
+    for source in sources {
+        // The child is told names in one folder, and the wire carries them as
+        // text: a name that is not UTF-8 would arrive as some other name.
+        let name = source.file_name().and_then(|name| name.to_str());
+        match name {
+            Some(name) if source.parent() == Some(parent) => names.push(name.to_owned()),
+            _ => {
+                return Err(Problem::new(
+                    sk_model::ProblemKind::BadName,
+                    source.display().to_string(),
+                    "not packable: outside the folder, or a name that is not UTF-8",
+                ));
+            }
+        }
+    }
+    let archive = make_the_archive(trash, parent, &crate::archive::pack_name(sources), zip)?;
+    let done = sk_preview::archive::pack(&archive, zip, parent, &names, cancel, &mut |progress| {
+        watch(sk_fs::copy::Progress { done: progress.entries, bytes: progress.bytes });
+    });
+    let packed = Change::Packed { sources: sources.to_vec(), archive: archive.clone() };
+    let said = |key: &'static str, subject: &str| {
+        Problem::new(
+            sk_model::ProblemKind::Note,
+            sk_model::i18n::format(key, &[&subject]),
+            format!("{:?} packing {}: {}", done.refusal, archive.display(), done.note),
+        )
+    };
+    let refused = match done.refusal {
+        Refusal::None => return Ok(packed),
+        // Something nothing can archive was left out, and the rest is there.
+        Refusal::Partial => {
+            let note = said("pack.skipped", crate::panes::title_of(&archive));
+            return Ok(Change::Noted {
+                change: Box::new(packed),
+                note: note.message(),
+                retry: false,
+                stranded: false,
+            });
+        }
+        Refusal::Unreadable => said("pack.unreadable", &done.note),
+        Refusal::NoRoom => said("pack.no_room", ""),
+        Refusal::Stopped => said("pack.stopped", ""),
+        Refusal::Unconfined => said("pack.unconfined", ""),
+        _ => said("pack.failed", ""),
+    };
+    let _ = std::fs::remove_file(&archive);
+    Err(refused)
+}
+
+/// Makes `stem.zip` or `stem.tar.gz` in `parent`, empty, under the first free
+/// name of `stem`, `stem 2`, `stem 3`…
+///
+/// The loop `unpack_beside` uses, for its reason: making it *is* the check,
+/// because `create_file` refuses a taken name.
+fn make_the_archive(
+    trash: &Trash,
+    parent: &Path,
+    stem: &str,
+    zip: bool,
+) -> Result<PathBuf, Problem> {
+    let extension = if zip { "zip" } else { "tar.gz" };
+    for attempt in 1..1000u32 {
+        let name = if attempt == 1 {
+            format!("{stem}.{extension}")
+        } else {
+            format!("{stem} {attempt}.{extension}")
+        };
+        match ops::create_file(trash, parent, &name) {
+            Err(problem) if problem.kind() == sk_model::ProblemKind::NameTaken => {}
+            Err(problem) => return Err(problem),
+            Ok(_) => return Ok(parent.join(name)),
+        }
+    }
+    Err(Problem::new(
+        sk_model::ProblemKind::NameTaken,
+        format!("{stem}.{extension}"),
+        "a thousand archives of that name already exist",
+    ))
+}
+
+/// Packs again into the archive a pack recorded, for a redo.
+fn pack_again(
+    trash: &Trash,
+    sources: &[PathBuf],
+    archive: &Path,
+    cancel: &Cancel,
+) -> Result<Change, Problem> {
+    let (Some(parent), Some(name)) =
+        (archive.parent(), archive.file_name().and_then(|name| name.to_str()))
+    else {
+        return Err(Problem::new(
+            sk_model::ProblemKind::BadName,
+            archive.display().to_string(),
+            "no parent or name",
+        ));
+    };
+    ops::create_file(trash, parent, name)?;
+    let zip = Path::new(name).extension().is_some_and(|it| it.eq_ignore_ascii_case("zip"));
+    let names: Vec<String> = sources
+        .iter()
+        .filter_map(|source| source.file_name().and_then(|it| it.to_str()).map(str::to_owned))
+        .collect();
+    let done = sk_preview::archive::pack(archive, zip, parent, &names, cancel, &mut |_| {});
+    if matches!(
+        done.refusal,
+        sk_preview::archive::Refusal::None | sk_preview::archive::Refusal::Partial
+    ) {
+        return Ok(Change::Packed { sources: sources.to_vec(), archive: archive.to_path_buf() });
+    }
+    let _ = std::fs::remove_file(archive);
+    Err(Problem::new(
+        sk_model::ProblemKind::Note,
+        sk_model::i18n::format("pack.failed", &[&""]),
+        format!("{:?} packing {} again: {}", done.refusal, archive.display(), done.note),
+    ))
 }
 
 /// Makes a symbolic link to `target` inside `into`, under a free name.
@@ -892,6 +1040,12 @@ impl Edits {
         self.queue_all(Queued::Unpack { only: Vec::new() }, paths, jobs)
     }
 
+    /// Packs `paths`, all in one folder, into one archive beside them.
+    pub fn pack_all(&mut self, paths: Vec<PathBuf>, zip: bool, jobs: &Jobs) -> bool {
+        let Some(first) = paths.first().cloned() else { return false };
+        self.queue_all(Queued::Pack { sources: paths, zip }, vec![first], jobs)
+    }
+
     /// Unpacks one entry — or one folder's worth — out of one archive.
     pub fn unpack_one(&mut self, archive: PathBuf, inside: String, jobs: &Jobs) -> bool {
         self.queue_all(Queued::Unpack { only: vec![inside] }, vec![archive], jobs)
@@ -950,7 +1104,11 @@ impl Edits {
         ) {
             return;
         }
-        let paths = self.queue.clone();
+        // A pack's queue is its first source, and what it moves is all of them.
+        let paths = match &self.doing {
+            Queued::Pack { sources, .. } => sources.clone(),
+            _ => self.queue.clone(),
+        };
         let sender = self.totals_tx.clone();
         let wake = self.wake.clone();
         let token = Cancel::new();
@@ -1097,7 +1255,8 @@ impl Edits {
                 | Queued::Erase
                 | Queued::Empty
                 | Queued::Link { .. }
-                | Queued::Unpack { .. } => (None, false),
+                | Queued::Unpack { .. }
+                | Queued::Pack { .. } => (None, false),
             };
             // **Asked here, on the job.** Whether a name is taken is a `statx`,
             // and rule 1 has no exemption for a fast one — so the question is
@@ -1153,6 +1312,9 @@ impl Edits {
                     ops::move_into(&trash, &path, &into, conflict, cancel, &mut watch)
                 }
                 Queued::Unpack { only } => unpack_beside(&trash, &path, &only, cancel, &mut watch),
+                Queued::Pack { sources, zip } => {
+                    pack_beside(&trash, &sources, zip, cancel, &mut watch)
+                }
             })
         });
     }
@@ -1249,12 +1411,12 @@ impl Edits {
         self.stopped = None;
         let trash = self.trash.clone();
         self.start(Pending::Redoing, jobs, move |cancel| {
-            Outcome::Redid(ops::replay(&change, false, &mut |leaf| {
-                if let Change::Unpacked { archive, root, only } = leaf {
+            Outcome::Redid(ops::replay(&change, false, &mut |leaf| match leaf {
+                Change::Unpacked { archive, root, only } => {
                     unpack_again(&trash, archive, root, only, cancel, &mut |_| {})
-                } else {
-                    ops::apply(&trash, leaf)
                 }
+                Change::Packed { sources, archive } => pack_again(&trash, sources, archive, cancel),
+                _ => ops::apply(&trash, leaf),
             }))
         });
     }
@@ -1449,6 +1611,7 @@ impl Edits {
             Queued::Copy { .. } => "notice.copied_in",
             Queued::Move { .. } => "notice.moved_in",
             Queued::Unpack { .. } => "notice.unpacked",
+            Queued::Pack { .. } => "notice.packed",
         };
         sk_model::i18n::format(key, &[&(self.queued - self.queue.len()), &self.queued])
     }
@@ -1515,8 +1678,10 @@ impl Edits {
         // where `O_EXCL` refuses every name that is already there — including the
         // file that was half written when the stop landed, which would stay half
         // written and be reported as skipped. The answer to a stopped unpack is
-        // `Ctrl+Z` and a fresh start, and both are one press.
-        if self.cancellable() && !matches!(self.doing, Queued::Unpack { .. }) {
+        // `Ctrl+Z` and a fresh start, and both are one press. **Nor does a
+        // pack**, which removes what it had written when it stops.
+        if self.cancellable() && !matches!(self.doing, Queued::Unpack { .. } | Queued::Pack { .. })
+        {
             let mut owed = std::mem::take(&mut self.queue);
             owed.extend(self.running_path.clone());
             let verb = self.running.as_ref().map_or("verb.copying", |it| it.verb);

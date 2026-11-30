@@ -64,6 +64,7 @@ menu.no_templates_folder = There is no Templates folder
 # is a decision for whoever writes `history.created_link`, not for a format
 # string assembled here.
 name.link_suffix = link
+name.archive = Archive
 
 # What the status line says after a mutation. Short, because it is replacing the
 # item count for a few seconds and the item count is what a person wants back.
@@ -76,6 +77,7 @@ notice.trashed = Moved {0} of {1} to Trash
 notice.copied_in = Copied {0} of {1}
 notice.moved_in = Moved {0} of {1}
 notice.unpacked = Extracted {0} of {1}
+notice.packed = Compressed {0} of {1}
 notice.done = Done
 notice.undone = Undone
 notice.redone = Redone
@@ -144,6 +146,7 @@ verb.emptying = Emptying the Trash
 verb.linking = Making links
 verb.trashing = Moving to Trash
 verb.extracting = Extracting
+verb.compressing = Compressing
 notice.progress = {0}… {1} of {2}
 notice.progress_rate = {0}… {1} of {2}, {3} at {4}/s
 notice.progress_eta = {0}… {1} of {2}, {3} of {4} at {5}/s, {6} left
@@ -372,6 +375,8 @@ action.properties = Properties
 action.terminal = Open a terminal here
 action.duplicate = Duplicate
 action.extract = Extract
+action.compress_zip = Compress to .zip
+action.compress_targz = Compress to .tar.gz
 action.delete = Delete permanently
 action.trash = Move to Trash
 action.pause = Pause or continue
@@ -481,6 +486,8 @@ history.copied = Copied {0}
 history.copied_many = Copied {0} items
 history.unpacked = Extracted {0}
 history.unpacked_many = Extracted {0} archives
+history.packed = Compressed into {0}
+history.packed_many = Made {0} archives
 history.trashed = Moved {0} to Trash
 history.trashed_many = Moved {0} items to Trash
 history.erased = Deleted {0} for good
@@ -739,6 +746,9 @@ menu.colour.purple = Purple
 menu.open_in.new_tab = A new tab
 menu.open_in.beside = A pane to the right
 menu.open_in.below = A pane below
+menu.compress = Compress
+menu.compress.zip = .zip
+menu.compress.targz = .tar.gz
 menu.sort.name = Name
 menu.sort.size = Size
 menu.sort.modified = Date
@@ -813,3 +823,9 @@ error.new_window = Could not start a new window. Check that the Skerry executabl
 error.clipboard_changed = The clipboard changed during Paste. Copy the intended files again and retry.
 
 preview.thumbnails_unavailable = Thumbnails unavailable. Built-in icons are shown; check the installed helpers.
+pack.unreadable = Cannot read {0}, so no archive was made. Check that you have permission to open it.
+pack.no_room = There is no room for the archive. Free some space and try again.
+pack.stopped = Stopped. No archive was made.
+pack.unconfined = No archive was made: this kernel has no Landlock, so the helper would read your files with all your rights. "Decode files without Landlock" in Settings allows it.
+pack.failed = The archive helper stopped before it finished, so no archive was made. Try again.
+pack.skipped = {0} was made without the devices, pipes and sockets in the selection, which no archive can hold.

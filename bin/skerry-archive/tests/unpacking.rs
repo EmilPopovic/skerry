@@ -691,3 +691,82 @@ fn a_probe_sent_to_a_file_says_everything() {
     assert!(probed.success(), "{probed:?}: {said}");
     assert!(said.contains("no-new-privs") && said.contains("xz:"), "{said}");
 }
+
+/// Packs `names` from `from` into a fresh `archive` through the confined child.
+fn packed(ask: Ask, from: &Path, names: &[&str], archive: &Path) -> Unpacked {
+    std::fs::write(archive, b"").unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_skerry-archive"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let request = Request {
+        ask,
+        archive: archive.to_path_buf(),
+        into: from.to_path_buf(),
+        only: names.iter().map(|it| (*it).to_owned()).collect(),
+    };
+    let mut input = child.stdin.take().unwrap();
+    request.write_to(&mut input).unwrap();
+    drop(input);
+    let mut output = std::io::BufReader::new(child.stdout.take().unwrap());
+    loop {
+        match Record::read_from(&mut output).unwrap() {
+            Some(Record::Went(_)) => {}
+            Some(Record::Done(done)) => {
+                let _ = child.wait();
+                return *done;
+            }
+            None => panic!("the helper stopped without saying it had packed"),
+        }
+    }
+}
+
+/// **A pack, checked by somebody else's reader, then unpacked by ours.** Both
+/// shapes, through the confined child: what it may read is the names it was
+/// given, and what it may write is the one empty file the host made.
+#[test]
+fn a_pack_is_what_another_archiver_reads_and_ours_puts_back() {
+    let at = scratch("pack");
+    tree(&at);
+    for (ask, name, check) in [
+        (Ask::PackZip, "made.zip", ["unzip", "-tq"]),
+        (Ask::PackTarGz, "made.tar.gz", ["tar", "-tzf"]),
+    ] {
+        let archive = at.join(name);
+        let done = packed(ask, &at, &["tree"], &archive);
+        assert_eq!(done.refusal, Refusal::None, "{name}: {}", done.note);
+        // tree, deep, deep/inner, and five files and a link.
+        assert_eq!(done.progress.entries, 8, "{name}");
+        if have(check[0]) {
+            let tested = Command::new(check[0]).args(&check[1..]).arg(&archive).output().unwrap();
+            assert!(tested.status.success(), "{} refused {name}: {:?}", check[0], tested);
+        }
+        let back = at.join(format!("back-{name}"));
+        let (unpacked, _) = unpacked(&archive, &back, &[]);
+        assert_eq!(unpacked.refusal, Refusal::None, "{name}");
+        for file in ["hello.txt", "run.sh", "deep/blob.bin", "deep/inner/note.md"] {
+            assert_eq!(
+                std::fs::read(back.join("tree").join(file)).unwrap(),
+                std::fs::read(at.join("tree").join(file)).unwrap(),
+                "{name}: {file}"
+            );
+        }
+        assert_eq!(mode_of(&back.join("tree/run.sh")) & 0o111, 0o111, "{name}: execute bit");
+        let link = std::fs::read_link(back.join("tree/link.txt")).unwrap();
+        assert_eq!(link, Path::new("hello.txt"), "{name}: the link");
+    }
+    std::fs::remove_dir_all(&at).unwrap();
+}
+
+/// A name the child may not read stops the pack and says which.
+#[test]
+fn a_pack_of_what_cannot_be_read_says_which() {
+    let at = scratch("pack-unreadable");
+    tree(&at);
+    let done = packed(Ask::PackZip, &at, &["tree", "missing"], &at.join("made.zip"));
+    assert_eq!(done.refusal, Refusal::Unreadable);
+    assert_eq!(done.note, "missing");
+    std::fs::remove_dir_all(&at).unwrap();
+}

@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Compress a selection into a `.zip` or a `.tar.gz` beside it, from the row
+  menu's Compress, `Ctrl+Alt+X` or `Ctrl+Alt+Shift+X`. `Ctrl+Z` takes the archive
+  away again.
 - A "Decode files without Landlock" setting. `F2` now shows whether the helpers
   are sandboxed.
 
